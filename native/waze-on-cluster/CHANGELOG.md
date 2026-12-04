@@ -4,6 +4,8 @@
 
 patchd's `apply` takes `res` and `safe`, so CarPlay can advertise a larger cluster map than 1088x480 (up to the 1920x720 panel) at the same physical size: the phone draws the same map at more pixels, and the render scales it to its `tex_size`. An apply without them, such as the app's Patch button, keeps 1088x480.
 
+Android Auto's cluster map can be drawn at a large size: patchd's `aa-size` (`standard` or `large`, kept in `aa-size`) gives the phone a 1920x1080 stream (the shipped aapd.conf's own codec size) with the map in its top 1920x846, at 1.5 times the density, so it draws the same map at 1.5 times the pixels; the render crops and scales it to its `tex_size` as before (`aa-crop.env`). The standard size is unchanged.
+
 ## 0.14.28
 
 Android Auto started again after a crash keeps touch and iDrive controller input.

@@ -162,12 +162,14 @@ function targets(o) {
             name: 'aapd', unit: 'aapd.service', target: o.aapd, files: [o.aapd, o.aapdConf], floors: [fileMode.EXEC, fileMode.READ],
             inmem: true,
             foreignIn: function () { return require('./aapd_patch.js').foreignIn({ target: o.aapd, conf: o.aapdConf, coding: CODING }); },
-            /* the owner's density and turn-card setting, as patchd plans them */
+            /* the owner's density, turn-card and size setting, as patchd plans them */
             planArgs: function (drec) {
                 var ac = require('./aapd_conf.js'), dpi = parseInt(readText(path.join(dir, 'aa-density')), 10), card = readText(path.join(dir, 'aa-card')).trim();
                 if (ac.DENSITIES.indexOf(dpi) < 0) dpi = ac.DEFAULT_DPI;
                 if (ac.CARDS.indexOf(card) < 0) card = ac.DEFAULT_CARD;
-                return ['--conf', o.aapdConf, '--coding', CODING, '--dpi', String(dpi), '--card', card];
+                var size = readText(path.join(dir, 'aa-size')).trim();
+                if (ac.SIZES.indexOf(size) < 0) size = ac.DEFAULT_SIZE;
+                return ['--conf', o.aapdConf, '--coding', CODING, '--dpi', String(dpi), '--card', card].concat(size !== 'standard' ? ['--size', size] : []);
             },
             check: function (i, cur) {
                 var ap = require('./aapd_patch.js'), f = i ? o.aapdConf : o.aapd;

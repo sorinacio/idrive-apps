@@ -51,19 +51,45 @@ var GEOMETRY = {
 };
 var SLOT = { w: 1088, h: 480 };
 
+/* The map's size: standard, the layout above; large, the same layout at 1.5
+ * times the pixels: a 1920x1080 stream (the shipped aapd.conf's own codec
+ * size) with the UI in its top 1920x846 and the safe area scaled alike, at
+ * 1.5 times the owner's density, so the phone draws the same map, its text
+ * the same size, at more pixels. On the map slot the render scales it to
+ * its tex_size as it does the standard one; an app that shows the map
+ * larger than the slot shows it sharper. Every large number is a standard
+ * one times 3/2, the density included (DENSITIES are multiples of 10). */
+var SIZES = ['standard', 'large'], DEFAULT_SIZE = 'standard';
+var SCALE = { standard: { n: 1, d: 1 }, large: { n: 3, d: 2 } };
+function scaled(v, size) { return v * SCALE[size].n / SCALE[size].d; }
+function scaledRect(r, size) { return { x: scaled(r.x, size), y: scaled(r.y, size), w: scaled(r.w, size), h: scaled(r.h, size) }; }
+var GEOMETRIES = {};
+SIZES.forEach(function (size) {
+    GEOMETRIES[size] = {};
+    CARDS.forEach(function (card) {
+        var g = GEOMETRY[card];
+        GEOMETRIES[size][card] = { codec: { w: scaled(g.codec.w, size), h: scaled(g.codec.h, size) }, ui: scaledRect(g.ui, size), safe: scaledRect(g.safe, size) };
+    });
+});
+/* The density aapd.conf reports for the owner's dpi at a size. */
+function reportedDpi(dpi, size) { return scaled(dpi, size); }
+
 /* The rows the crop cuts off the top with the card hidden: the card's
  * bottom edge is about 0.62 x dpi rows down, so at least the shown layout's
- * 156 rows, else that plus 10, rounded up to even. */
+ * 156 rows, else that plus 10, rounded up to even; at the large size those
+ * rows times 1.5, rounded up to even. */
 var CARD_CUT = STREAM.h - GEOMETRY.shown.ui.h;
 function cardCut(dpi) { return Math.max(CARD_CUT, Math.ceil((0.62 * dpi + 10) / 2) * 2); }
+function cardCutAt(dpi, size) { return Math.ceil(scaled(cardCut(dpi), size) / 2) * 2; }
 
 /* waze-on-cluster's src_crop for a geometry: the UI with the card shown;
  * with it hidden, the rows under the card, narrowed and centred to keep the
- * slot's 1088:480 when fewer than 564 rows are left. Every number even. */
-function srcCrop(card, dpi) {
-    var W = STREAM.w, H = STREAM.h, keep = H - CARD_CUT;
+ * slot's 1088:480 when fewer than the shown UI's rows are left. Every number
+ * even. */
+function srcCrop(card, dpi, size) {
+    var g = GEOMETRIES[size || DEFAULT_SIZE].shown, W = g.codec.w, H = g.codec.h, keep = g.ui.h;
     if (card !== 'hidden') return W + 'x' + H + ':0,0,' + W + ',' + keep;
-    var cut = cardCut(dpi), h = H - cut;
+    var cut = cardCutAt(dpi, size || DEFAULT_SIZE), h = H - cut;
     if (h >= keep) return W + 'x' + H + ':0,' + cut + ',' + W + ',' + keep;
     var w = Math.min(W, Math.round(h * SLOT.w / SLOT.h / 2) * 2), x = Math.floor((W - w) / 4) * 2;
     return W + 'x' + H + ':' + x + ',' + cut + ',' + w + ',' + h;
@@ -127,10 +153,11 @@ function numberSpans(text, unique) {
 
 function mm(px, dpi) { return Math.round(px / dpi * 25.4 * 1000) / 1000; }
 
-/* The values the edit at dpi and card sets, by key path, with the codec
- * definition at `codec`. */
-function wanted(codec, dpi, card) {
-    var g = GEOMETRY[card], w = {};
+/* The values the edit at dpi, card and size sets, by key path, with the
+ * codec definition at `codec`. */
+function wanted(codec, dpi, card, size) {
+    var g = GEOMETRIES[size || DEFAULT_SIZE][card], w = {};
+    dpi = reportedDpi(dpi, size || DEFAULT_SIZE);
     w[codec + 'CODEC_WIDTH'] = g.codec.w;
     w[codec + 'CODEC_HEIGHT'] = g.codec.h;
     w[codec + 'REPORTED_SCREEN_DENSITY'] = dpi;
@@ -165,13 +192,16 @@ function layout(text) {
 /* Why the text cannot be edited, or null. */
 function check(text) { return layout(text).err || null; }
 
-/* The original's text edited for dpi and card, or throws why it cannot be. */
-function transform(text, dpi, card) {
+/* The original's text edited for dpi, card and size (the default when
+ * left out), or throws why it cannot be. */
+function transform(text, dpi, card, size) {
+    if (size === undefined) size = DEFAULT_SIZE;
     if (DENSITIES.indexOf(dpi) < 0) throw new Error('density ' + dpi + ' is not ' + DENSITY_MIN + '-' + DENSITY_MAX + ' in steps of ' + DENSITY_STEP);
     if (CARDS.indexOf(card) < 0) throw new Error('card ' + card + ' is not one of ' + CARDS.join(', '));
+    if (SIZES.indexOf(size) < 0) throw new Error('size ' + size + ' is not one of ' + SIZES.join(', '));
     var l = layout(text);
     if (l.err) throw new Error(l.err);
-    return setNumbers(text, l.spans, wanted(l.codec, dpi, card));
+    return setNumbers(text, l.spans, wanted(l.codec, dpi, card, size));
 }
 
 /* /etc/aapd.conf of MGU P18_23w44.2-1-3, aapd 22.39.3's: its SHA-256 and
@@ -213,17 +243,21 @@ function setNumbers(text, spans, w) {
     return out;
 }
 
-/* {dpi, card} of `cur` when it is the edit of `orig` at one of DENSITIES
- * and CARDS, else null. */
+/* {dpi, card, size} of `cur` when it is the edit of `orig` at one of
+ * DENSITIES, CARDS and SIZES (the size from the stream's height, the dpi
+ * the owner's: the reported one at that size's scale), else null. */
 function edited(orig, cur) {
     var lc = layout(cur);
     if (lc.err) return null;
-    var dpi = lc.spans[lc.codec + 'REPORTED_SCREEN_DENSITY'][2];
+    var height = lc.spans[lc.codec + 'CODEC_HEIGHT'][2];
+    var size = SIZES.filter(function (s) { return GEOMETRIES[s].shown.codec.h === height; })[0];
+    if (!size) return null;
+    var dpi = lc.spans[lc.codec + 'REPORTED_SCREEN_DENSITY'][2] * SCALE[size].d / SCALE[size].n;
     var top = lc.spans[DIMS + 'SA_OFFSET_TOPPIXELS'][2];
     if (DENSITIES.indexOf(dpi) < 0) return null;
-    var card = top === GEOMETRY.shown.safe.y ? 'shown' : top === GEOMETRY.hidden.safe.y ? 'hidden' : null;
+    var g = GEOMETRIES[size], card = top === g.shown.safe.y ? 'shown' : top === g.hidden.safe.y ? 'hidden' : null;
     if (!card) return null;
-    try { return transform(orig, dpi, card) === cur ? { dpi: dpi, card: card } : null; } catch (e) { return null; }
+    try { return transform(orig, dpi, card, size) === cur ? { dpi: dpi, card: card, size: size } : null; } catch (e) { return null; }
 }
 
 /* Why `cur` is not the file `orig` is the original of, or null: the same
@@ -244,7 +278,8 @@ function otherFile(cur, orig) {
 }
 
 module.exports = {
-    GEOMETRY: GEOMETRY, DENSITIES: DENSITIES, DEFAULT_DPI: DEFAULT_DPI,
+    GEOMETRY: GEOMETRY, GEOMETRIES: GEOMETRIES, DENSITIES: DENSITIES, DEFAULT_DPI: DEFAULT_DPI,
     DENSITY_MIN: DENSITY_MIN, DENSITY_MAX: DENSITY_MAX, DENSITY_STEP: DENSITY_STEP, CARDS: CARDS, DEFAULT_CARD: DEFAULT_CARD,
+    SIZES: SIZES, DEFAULT_SIZE: DEFAULT_SIZE,
     SHIPPED: SHIPPED, check: check, transform: transform, edited: edited, stockOriginal: stockOriginal, otherFile: otherFile, srcCrop: srcCrop,
 };

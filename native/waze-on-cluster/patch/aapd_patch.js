@@ -57,7 +57,7 @@
  *
  *   aapd_patch.js status  [--target <aapd>] [--conf <aapd.conf>] [--coding <shm>]
  *   aapd_patch.js probe   [<file>] [--target <aapd>]
- *   aapd_patch.js plan    --out <plan> --conf-out <aapd.conf copy> [--dpi <n>] [--card shown|hidden] [--target ...] [--conf ...] [--coding ...]
+ *   aapd_patch.js plan    --out <plan> --conf-out <aapd.conf copy> [--dpi <n>] [--card shown|hidden] [--size standard|large] [--target ...] [--conf ...] [--coding ...]
  *   aapd_patch.js overlay --plan <plan> [--conf-copy <file>] [--target ...] [--conf ...]
  *   aapd_patch.js revert  [--target ...] [--conf ...] [--yes] [--force] [--drop-backup]
  *
@@ -319,7 +319,13 @@ function geometryText(cur, b) {
     if (!b || b.err) { var why = confNotOriginal(text); return why ? 'UNKNOWN (' + why + ')' : 'ORIGINAL'; }
     if (cur.equals(b.buf)) return 'ORIGINAL';
     var g = conf.edited(b.buf.toString('utf8'), text);
-    return g ? 'PATCHED (' + g.dpi + ' dpi, card ' + g.card + ', crop ' + conf.srcCrop(g.card, g.dpi) + ')' : 'UNKNOWN (not our edit of the backup)';
+    return g ? 'PATCHED (' + geometryWords(g) + ')' : 'UNKNOWN (not our edit of the backup)';
+}
+
+/* An edit's dpi, card, size (only when not the standard one, so a
+ * standard edit reads as before) and crop, as status prints them. */
+function geometryWords(g) {
+    return g.dpi + ' dpi, card ' + g.card + (g.size && g.size !== 'standard' ? ', size ' + g.size : '') + ', crop ' + conf.srcCrop(g.card, g.dpi, g.size);
 }
 
 function line(k, v) { process.stdout.write((k + ':                ').slice(0, 17) + v + '\n'); }
@@ -458,15 +464,16 @@ function writeFileWhole(file, data) {
  * the coding, the locator (every edit's site found and verified, on any
  * build), aapd.conf. Writes the plan to `outFile` and the copy to
  * `confOut`, each by rename, and prints one JSON line: build, version,
- * sha256, size, edits, coding, writes ({dpi, card, crop}), planSha256, rev,
+ * sha256, size, edits, coding, writes ({dpi, card, size, crop}), planSha256, rev,
  * record (the record version, RECORD), copies ({conf: the copy's SHA-256}),
  * inputs ({conf: aapd.conf's SHA-256}). */
-function cmdPlan(t, dpi, card, outFile, confOut) {
+function cmdPlan(t, dpi, card, size, outFile, confOut) {
     var hu = headUnit.refused();
     if (hu) die('refusing: ' + hu);
     if (!outFile || !confOut) die('plan needs --out <file> and --conf-out <file>');
     if (conf.DENSITIES.indexOf(dpi) < 0) die('--dpi must be ' + conf.DENSITY_MIN + '-' + conf.DENSITY_MAX + ' in steps of ' + conf.DENSITY_STEP);
     if (conf.CARDS.indexOf(card) < 0) die('--card must be ' + conf.CARDS.join(' or '));
+    if (conf.SIZES.indexOf(size) < 0) die('--size must be ' + conf.SIZES.join(' or '));
     var cd = readCoding(t.coding), codingWhy = codingRefusal(cd);
     if (codingWhy) die('refusing: ' + codingWhy);
     var buf = readOr(t.target);
@@ -490,11 +497,11 @@ function cmdPlan(t, dpi, card, outFile, confOut) {
     var o = plans().overlay(buf, p.text);
     if (o.err || !o.buf.equals(out)) die('refusing: the plan does not reproduce the edited image (' + (o.err || 'bytes differ') + ')');
     var copy;
-    try { copy = Buffer.from(conf.transform(text.toString('utf8'), dpi, card), 'utf8'); } catch (e) { die('refusing: ' + t.conf + ': ' + e.message); }
+    try { copy = Buffer.from(conf.transform(text.toString('utf8'), dpi, card, size), 'utf8'); } catch (e) { die('refusing: ' + t.conf + ': ' + e.message); }
     writeFileWhole(confOut, copy);
     writeFileWhole(outFile, p.text);
     process.stdout.write(JSON.stringify({ build: c.loc.buildId, version: c.loc.version ? 'aapd ' + c.loc.version : label(c), sha256: c.sha256, size: buf.length, edits: p.edits,
-        coding: cd.err ? 'unreadable' : 'ok', variant: cd.err ? null : cd.variant, writes: { dpi: dpi, card: card, crop: conf.srcCrop(card, dpi) },
+        coding: cd.err ? 'unreadable' : 'ok', variant: cd.err ? null : cd.variant, writes: { dpi: dpi, card: card, size: size, crop: conf.srcCrop(card, dpi, size) },
         planSha256: sha256(Buffer.from(p.text)), rev: readyStart(c) ? PATCH_REV : 2, record: RECORD, copies: { conf: sha256(copy) }, inputs: { conf: sha256(text) } }) + '\n');
 }
 
@@ -523,7 +530,7 @@ function cmdOverlay(t, planFile, confCopy) {
     line('redirect', conf0);
     if (conf0 === 'NONE') bad.push('aapd does not read the copy of aapd.conf');
     var orig = readOr(t.conf), copy = confCopy ? readOr(confCopy) : null, g = orig && copy ? conf.edited(orig.toString('utf8'), copy.toString('utf8')) : null;
-    line('geometry', !copy ? 'MISSING' : g ? 'PATCHED (' + g.dpi + ' dpi, card ' + g.card + ', crop ' + conf.srcCrop(g.card, g.dpi) + ')' : 'UNKNOWN (not our edit of ' + t.conf + ')');
+    line('geometry', !copy ? 'MISSING' : g ? 'PATCHED (' + geometryWords(g) + ')' : 'UNKNOWN (not our edit of ' + t.conf + ')');
     if (!g) bad.push('the copy of aapd.conf is not our edit of ' + t.conf);
     line('edits', o.edits.join(' '));
     line('overlay', bad.length ? 'NO — ' + bad.join('; ') : 'ok');
@@ -572,17 +579,17 @@ function main() {
         /* --unproven: what earlier releases' Patch button passed, kept in
          * their records' arguments; accepted and ignored. */
         if (k === '--yes' || k === '--force' || k === '--drop-backup' || k === '--unproven') a[k.slice(2)] = true;
-        else if (k === '--target' || k === '--conf' || k === '--coding' || k === '--dpi' || k === '--card' || k === '--out' || k === '--conf-out' ||
+        else if (k === '--target' || k === '--conf' || k === '--coding' || k === '--dpi' || k === '--card' || k === '--size' || k === '--out' || k === '--conf-out' ||
             k === '--plan' || k === '--conf-copy') a[k.slice(2)] = argv[++i];
         else a._.push(k);
     }
     var t = { target: a.target || '/usr/bin/aapd', conf: a.conf || '/etc/aapd.conf', coding: a.coding || '/dev/shm/rawcodingdata' };
     if (a._[0] === 'status') { cmdStatus(t); line('end', 'complete'); }
     else if (a._[0] === 'probe') cmdProbe(t, a._[1]);
-    else if (a._[0] === 'plan') cmdPlan(t, a.dpi === undefined ? conf.DEFAULT_DPI : Number(a.dpi), a.card || conf.DEFAULT_CARD, a.out, a['conf-out']);
+    else if (a._[0] === 'plan') cmdPlan(t, a.dpi === undefined ? conf.DEFAULT_DPI : Number(a.dpi), a.card || conf.DEFAULT_CARD, a.size || conf.DEFAULT_SIZE, a.out, a['conf-out']);
     else if (a._[0] === 'overlay') { cmdOverlay(t, a.plan, a['conf-copy']); line('end', 'complete'); }
     else if (a._[0] === 'revert') cmdRevert(t, a.yes, a.force, a['drop-backup']);
-    else { process.stderr.write('usage: aapd_patch.js status|probe [<file>]|plan|overlay|revert [--target <aapd>] [--conf <aapd.conf>] [--coding <shm>] [--dpi <n>] [--card shown|hidden] [--out <plan>] [--conf-out <copy>] [--plan <plan>] [--conf-copy <copy>] [--yes] [--force] [--drop-backup]\n'); process.exit(2); }
+    else { process.stderr.write('usage: aapd_patch.js status|probe [<file>]|plan|overlay|revert [--target <aapd>] [--conf <aapd.conf>] [--coding <shm>] [--dpi <n>] [--card shown|hidden] [--size standard|large] [--out <plan>] [--conf-out <copy>] [--plan <plan>] [--conf-copy <copy>] [--yes] [--force] [--drop-backup]\n'); process.exit(2); }
 }
 
 module.exports = { CODING: CODING, SHIPPED: SHIPPED, PATCH_REV: PATCH_REV, REDIRECT: REDIRECT, RECORD: RECORD, trusted: trusted, binOther: binOther, readCoding: readCoding, codingRefusal: codingRefusal,

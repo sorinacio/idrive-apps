@@ -40,6 +40,7 @@
  *                  {"cmd":"revert"}
  *                  {"cmd":"aa-apply"} | {"cmd":"aa-revert"}   the Android Auto patch
  *                  {"cmd":"aa-density","value":n} | {"cmd":"aa-card","value":"shown"|"hidden"}
+ *                  | {"cmd":"aa-size","value":"standard"|"large"}
  *                                   save the choice and, with the patch on,
  *                                   plan it again (one change per DENSITY_SPACING_MS)
  *                  {"cmd":"reboot"} activate a deferred patch with a normal
@@ -213,9 +214,12 @@ var aapdConf = require('./aapd_conf.js');
 var STATE_DIR = process.env.WOC_STATE_DIR || '/var/opt/waze-on-cluster';
 var AA_DPI_FILE = path.join(STATE_DIR, 'aa-density');
 var AA_CARD_FILE = path.join(STATE_DIR, 'aa-card');
-/* With the turn card hidden, the crop waze-on-cluster.service passes to the
- * render (EnvironmentFile): the card's rows grow with the density. The
- * shipped waze-on-cluster.conf holds the crop for the card shown. */
+/* The map size the owner chose for Android Auto (aapd_conf.js SIZES). */
+var AA_SIZE_FILE = path.join(STATE_DIR, 'aa-size');
+/* With the turn card hidden or the large size, the crop waze-on-cluster.service
+ * passes to the render (EnvironmentFile): the card's rows grow with the
+ * density, and the large size's stream is 1920x1080. The shipped
+ * waze-on-cluster.conf holds the standard crop for the card shown. */
 var AA_CROP_ENV = path.join(STATE_DIR, 'aa-crop.env');
 var REBOOTS_FILE = path.join(STATE_DIR, 'reboots.json');
 /* The targets the HIGH F reset is done with (highfReset): { carplay, aa },
@@ -845,7 +849,7 @@ function statusStatKey(t) {
     var files = [t.target, t.target + '.woc-orig', record.recordPath(t.target), CODING, t.pending,
         ip.record, ip.plan, ip.env, ip.result, ip.err];
     if (t === AA) {
-        files.push(AAPD_CONF, AAPD_CONF + '.woc-orig', AA_DPI_FILE, AA_CARD_FILE, AA_CROP_ENV);
+        files.push(AAPD_CONF, AAPD_CONF + '.woc-orig', AA_DPI_FILE, AA_CARD_FILE, AA_SIZE_FILE, AA_CROP_ENV);
         if (ip.copies && ip.copies[0]) files.push(ip.copies[0].state, ip.copies[0].run);
     }
     return statKey(files);
@@ -1061,7 +1065,7 @@ function aaPlanRev(rec) { return rec.v >= 2 && Array.isArray(rec.edits) && rec.e
  * binary }. Only one read runs at a time; a caller meanwhile gets the last,
  * or with fresh, a read that starts after it (one an operation takes, so
  * nothing read before its command arrived decides it). */
-var aaState = { state: 'unknown', density: aaDensity(), card: aaCard() };
+var aaState = { state: 'unknown', density: aaDensity(), card: aaCard(), size: aaSize() };
 var aaInFlight = false;
 var aaFresh = [];     /* callers waiting for a read that starts after the one in flight */
 function readAaState(cb, fresh) {
@@ -1086,7 +1090,7 @@ function readAaState(cb, fresh) {
     cp.execFile(process.execPath, [AA_PATCHER, 'status', '--target', AAPD, '--conf', AAPD_CONF, '--coding', CODING], { timeout: tmo(15000) }, function (err, out, errOut) {
         var text = (out || '') + '';
         function get(k) { var m = new RegExp('^' + k + ':\\s+(.*)$', 'm').exec(text); return m ? m[1] : ''; }
-        var st = { state: 'unknown', reason: null, conflict: null, dpi: null, density: aaDensity(), card: aaCard(), restorable: /^yes$/.test(get('restorable')),
+        var st = { state: 'unknown', reason: null, conflict: null, dpi: null, density: aaDensity(), card: aaCard(), size: aaSize(), restorable: /^yes$/.test(get('restorable')),
                    complete: !err && /^end:\s+complete$/m.test(text) };
         if (!/^size:/m.test(text)) {
             var gone = !fs.existsSync(AAPD);
@@ -1148,7 +1152,7 @@ function codingConflict(coding) {
  * app shows as not supported. */
 function notSupported(why) { return 'not supported on this car (' + why + ')'; }
 
-/* The density and turn-card setting the owner chose, else the defaults. */
+/* The density, turn-card and size setting the owner chose, else the defaults. */
 function aaDensity() {
     var n = parseInt(readText(AA_DPI_FILE), 10);
     return aapdConf.DENSITIES.indexOf(n) >= 0 ? n : aapdConf.DEFAULT_DPI;
@@ -1157,12 +1161,19 @@ function aaCard() {
     var c = (readText(AA_CARD_FILE) || '').trim();
     return aapdConf.CARDS.indexOf(c) >= 0 ? c : aapdConf.DEFAULT_CARD;
 }
+function aaSize() {
+    var z = (readText(AA_SIZE_FILE) || '').trim();
+    return aapdConf.SIZES.indexOf(z) >= 0 ? z : aapdConf.DEFAULT_SIZE;
+}
 
-/* The crop override for card and dpi, null for the shipped one. */
-function cropEnv(card, dpi) { return card === 'hidden' ? 'WOC_SRC_CROP=-s src_crop=' + aapdConf.srcCrop(card, dpi) + '\n' : null; }
+/* The crop override for card, dpi and size, null for the shipped one (the
+ * standard size with the card shown). */
+function cropEnv(card, dpi, size) {
+    return card === 'hidden' || size !== 'standard' ? 'WOC_SRC_CROP=-s src_crop=' + aapdConf.srcCrop(card, dpi, size) + '\n' : null;
+}
 
 function aaMsg(st) {
-    var m = { state: busy === 'aa' ? 'busy' : st.state, density: st.density, card: st.card, densities: [aapdConf.DENSITY_MIN, aapdConf.DENSITY_MAX, aapdConf.DENSITY_STEP],
+    var m = { state: busy === 'aa' ? 'busy' : st.state, density: st.density, card: st.card, size: st.size, sizes: aapdConf.SIZES, densities: [aapdConf.DENSITY_MIN, aapdConf.DENSITY_MAX, aapdConf.DENSITY_STEP],
               removable: !!(st.restorable || st.removable) };
     /* While a change runs, the line says so; the values on disk stay. */
     if (busy !== 'aa') ['reason', 'conflict', 'aapd', 'recovered', 'recoveredWhy', 'removed'].forEach(function (k) { if (st[k]) m[k] = st[k]; });
@@ -1970,10 +1981,13 @@ function sizeOf(msg, panel) {
     return size;
 }
 
-/* Android Auto's: aapd.conf, the coding and the owner's density and
- * turn-card setting. */
+/* Android Auto's: aapd.conf, the coding and the owner's density, turn-card
+ * and size setting (the size only when not the standard one, so a standard
+ * plan's arguments read as before; recovery.js plans with the same). */
 function aaPlanArgs() {
-    return ['--conf', AAPD_CONF, '--coding', CODING, '--dpi', String(aaDensity()), '--card', aaCard()];
+    var args = ['--conf', AAPD_CONF, '--coding', CODING, '--dpi', String(aaDensity()), '--card', aaCard()], size = aaSize();
+    if (size !== 'standard') args.push('--size', size);
+    return args;
 }
 
 /* t's main PID now (0 when none) and what its memory holds at the plan's
@@ -2382,8 +2396,8 @@ function renderCrop(cb) {
  * activation, conflict, why, run): run, what aapd runs, for a marker the
  * caller writes. */
 function aaApply(noRestart, done, preSt) {
-    var dpi = aaDensity(), card = aaCard(), crop = cropEnv(card, dpi), cropChange = readText(AA_CROP_ENV) !== crop;
-    log('Android Auto: apply at ' + dpi + ' dpi, card ' + card);
+    var dpi = aaDensity(), card = aaCard(), size = aaSize(), crop = cropEnv(card, dpi, size), cropChange = readText(AA_CROP_ENV) !== crop;
+    log('Android Auto: apply at ' + dpi + ' dpi, card ' + card + ', size ' + size);
     aaRunning(function (run, st) {
         inmemApply(AA, aaPlanArgs(), noRestart || cropChange, function (pErr, roErr, activation, conflict, why) {
             if (pErr || conflict || why) { done(pErr, roErr, activation, conflict, why, run); return; }
@@ -2686,11 +2700,11 @@ function handle(line, sock) {
         operate('aa', 'applying', aaEnable);
     } else if (msg.cmd === 'aa-revert') {
         operate('aa', 'reverting', function (cb) { aaRevert(false, false, cb); });
-    } else if (msg.cmd === 'aa-density' || msg.cmd === 'aa-card') {
-        var density = msg.cmd === 'aa-density', v = density ? Number(msg.value) : String(msg.value), now = monoMs();
-        if ((density ? aapdConf.DENSITIES : aapdConf.CARDS).indexOf(v) < 0) {
+    } else if (msg.cmd === 'aa-density' || msg.cmd === 'aa-card' || msg.cmd === 'aa-size') {
+        var density = msg.cmd === 'aa-density', sizeCmd = msg.cmd === 'aa-size', v = density ? Number(msg.value) : String(msg.value), now = monoMs();
+        if ((density ? aapdConf.DENSITIES : sizeCmd ? aapdConf.SIZES : aapdConf.CARDS).indexOf(v) < 0) {
             refuse(density ? 'density must be ' + aapdConf.DENSITY_MIN + '-' + aapdConf.DENSITY_MAX + ' in steps of ' + aapdConf.DENSITY_STEP
-                : 'card must be ' + aapdConf.CARDS.join(' or '));
+                : sizeCmd ? 'size must be ' + aapdConf.SIZES.join(' or ') : 'card must be ' + aapdConf.CARDS.join(' or '));
             return;
         }
         if (now - lastDensityAt < DENSITY_SPACING_MS) { refuse('changed moments ago; try again in a few seconds'); return; }
@@ -2703,14 +2717,14 @@ function handle(line, sock) {
             function idle() { busy = null; status(); quitWhenIdle(); }
             if (aa.conflict && !aaRetryable(aa.conflict)) { refuse(aa.conflict); idle(); return; }
             lastDensityAt = now;
-            try { saveFile(density ? AA_DPI_FILE : AA_CARD_FILE, v + '\n'); } catch (e) {
+            try { saveFile(density ? AA_DPI_FILE : sizeCmd ? AA_SIZE_FILE : AA_CARD_FILE, v + '\n'); } catch (e) {
                 aaError = 'saving the choice failed: ' + e.message;
                 busy = null;
                 status(null, { state: 'error', reason: aaError });
                 quitWhenIdle();
                 return;
             }
-            log('Android Auto: ' + (density ? 'density ' + v + ' dpi' : 'turn card ' + v) + ' chosen');
+            log('Android Auto: ' + (density ? 'density ' + v + ' dpi' : sizeCmd ? 'size ' + v : 'turn card ' + v) + ' chosen');
             invalidateStatusCache(AA);
             var arec = inmem.readRecord('aapd');
             if ((arec && arec.enabled === true) || aa.state === 'patched' || aa.binary === 'patched' || aa.pending === 'apply') {
