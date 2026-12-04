@@ -59,7 +59,7 @@ var SLOT = { w: 1088, h: 480 };
  * its tex_size as it does the standard one; an app that shows the map
  * larger than the slot shows it sharper. Every large number is a standard
  * one times 3/2, the density included (DENSITIES are multiples of 10). */
-var SIZES = ['standard', 'large'], DEFAULT_SIZE = 'standard';
+var SIZES = ['standard', 'large'], DEFAULT_SIZE = 'large';   /* TEST BUILD ONLY (sorinacio fork): large by default, for a car test from the Store; not for upstream */
 var SCALE = { standard: { n: 1, d: 1 }, large: { n: 3, d: 2 } };
 function scaled(v, size) { return v * SCALE[size].n / SCALE[size].d; }
 function scaledRect(r, size) { return { x: scaled(r.x, size), y: scaled(r.y, size), w: scaled(r.w, size), h: scaled(r.h, size) }; }
