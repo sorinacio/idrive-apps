@@ -32,6 +32,11 @@
  *                    applies; the render joins the media bus); udp = udp://
  *                    stream sink (the bridge accepts a stream where it rejects a
  *                    file); fifo = file:// FIFO sink
+ *                    With "res":"WxH" (64x32 to 1920x720, the width a multiple
+ *                    of 4) and "safe":"WxH+X+Y"|"full" (high panel only),
+ *                    CarPlay advertises that map size and safe area
+ *                    (carplay_patch.js --res, --safe; sizeOf). An apply
+ *                    without them goes back to 1088x480.
  *                  {"cmd":"revert"}
  *                  {"cmd":"aa-apply"} | {"cmd":"aa-revert"}   the Android Auto patch
  *                  {"cmd":"aa-density","value":n} | {"cmd":"aa-card","value":"shown"|"hidden"}
@@ -1924,14 +1929,45 @@ function revert(noRestart, dropBackup, done) { revertFile(CP, noRestart, dropBac
  * with the error in the status, and is tried again at the next head-unit
  * start (its boot step, the watcher) or by its Patch button. */
 
-/* The plan's arguments for the patcher: the panel, the coding it checks
- * and the sink of the mode (avb: the stock sink; udp: the stream sink this
- * tool receives; fifo: the file:// FIFO). */
-function planArgs(panel, mode) {
+/* The plan's arguments for the patcher: the panel, the coding it checks,
+ * the sink of the mode (avb: the stock sink; udp: the stream sink this
+ * tool receives; fifo: the file:// FIFO) and, from an apply's size
+ * (sizeOf), the map size CarPlay advertises and its safe area. */
+function planArgs(panel, mode, size) {
     var args = ['--panel', panel, '--coding', CODING];
     if (mode === 'udp') args.push('--sink', 'udp://127.0.0.1:' + UDP_PORT + '?mime_type=video/H264');
     else if (mode !== 'avb') args.push('--capture', FIFO);
+    if (size && size.res) args.push('--res', size.res);
+    if (size && size.safe) args.push('--safe', size.safe);
     return args;
+}
+
+/* An apply's map size, from its message: { res, safe } (each optional), or
+ * { err }. `res` is the size CarPlay advertises for the map, at the map
+ * area's physical size (PATCH.md Edit 4): the phone draws the same map at
+ * more pixels, which the render scales to its tex_size. At most the
+ * 1920x720 panel, the width a multiple of 4 and the height even, so the
+ * render can also show it 1:1. `safe` goes to the patcher as it is, which
+ * checks it against the frame; without it the patcher scales the default
+ * safe area to `res`. High panel only. An apply without them advertises
+ * the default 1088x480. */
+var RES_MAX = { w: 1920, h: 720 };
+function sizeOf(msg, panel) {
+    var size = {};
+    if (msg.res !== undefined && msg.res !== null) {
+        var m = /^([0-9]{2,4})x([0-9]{2,4})$/.exec(String(msg.res));
+        if (!m) return { err: 'res must be WxH' };
+        var w = parseInt(m[1], 10), h = parseInt(m[2], 10);
+        if (w < 64 || h < 32 || w > RES_MAX.w || h > RES_MAX.h || w % 4 || h % 2)
+            return { err: 'res ' + msg.res + ' out of range: 64x32 to ' + RES_MAX.w + 'x' + RES_MAX.h + ', the width a multiple of 4, the height even' };
+        size.res = w + 'x' + h;
+    }
+    if (msg.safe !== undefined && msg.safe !== null) {
+        if (!/^([0-9]+x[0-9]+\+[0-9]+\+[0-9]+|full)$/.test(String(msg.safe))) return { err: 'safe must be WxH+X+Y or full' };
+        size.safe = String(msg.safe);
+    }
+    if ((size.res || size.safe) && panel !== 'high') return { err: 'res and safe go with panel high' };
+    return size;
 }
 
 /* Android Auto's: aapd.conf, the coding and the owner's density and
@@ -2632,6 +2668,8 @@ function handle(line, sock) {
         return;
     }
 
+    var size = msg.cmd === 'apply' ? sizeOf(msg, msg.panel) : null;
+    if (size && size.err) { log('apply refused: ' + size.err); refuse(size.err); return; }
     var hu = (msg.cmd === 'apply' || msg.cmd === 'aa-apply') && headUnit.refused();
     if (hu) { log(msg.cmd + ' refused: ' + hu); refuse(hu); return; }
     if (/^(aa-)?(apply|revert)$/.test(msg.cmd) && headUnit.variant() === 'HIGHF') highfMark(/^aa-/.test(msg.cmd) ? AA : CP, 'user');
@@ -2642,7 +2680,7 @@ function handle(line, sock) {
         operate('carplay', msg.cmd === 'apply' ? 'applying' : 'reverting',
             msg.cmd === 'apply' ? function (cb) {
                 if (panel !== 'high' && panel !== 'mid') { cb(new Error('panel must be high or mid')); return; }
-                inmemApply(CP, planArgs(panel, mode), false, function (e, r, a, conflict, why) { cb(e || (conflict || why ? new Error(conflict || why) : null), r, a); });
+                inmemApply(CP, planArgs(panel, mode, size), false, function (e, r, a, conflict, why) { cb(e || (conflict || why ? new Error(conflict || why) : null), r, a); });
             } : function (cb) { inmemRevert(CP, false, false, cb); });
     } else if (msg.cmd === 'aa-apply') {
         operate('aa', 'applying', aaEnable);
