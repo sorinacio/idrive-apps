@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.14.31
+
 patchd saves Maps on cluster's Map on the whole cluster (`cluster-view`, kept as `cluster_view` with the other map settings and per driver profile). The render leaves that setting to the app.
 
 ## 0.14.30
