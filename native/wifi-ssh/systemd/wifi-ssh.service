@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Unit]
+Description=wifi-ssh: the head unit's root SSH on the Wi-Fi network mgu-uplink joined, while the tool is installed
+RequiresMountsFor=/var/opt
+After=local-fs.target
+
+[Service]
+# Root: it edits the firewall (nft). It keeps one rule per interface
+# mgu-uplink guards in mgu-uplink's input chain and in the unit's, checked
+# every 3 s, and the relay on port 2222 to the unit's sshd; at stop it
+# removes the rules, and ExecStopPost removes them however it ended
+# (wifi_ssh.js).
+ExecStart=/usr/bin/node /var/opt/wifi-ssh/current/wifi_ssh.js run
+ExecStopPost=-/usr/bin/node /var/opt/wifi-ssh/current/wifi_ssh.js close
+Restart=always
+RestartSec=5
+TimeoutStopSec=30
+Nice=10
+MemoryLimit=64M
+TasksMax=16
+# No core dump goes to the crash handler, so a crash restarts this service
+# and never the head unit.
+LimitCORE=1
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,39 @@
+{
+  "id": "wifi-ssh",
+  "kind": "tool",
+  "version": "0.1.0",
+  "license": "GPL-3.0-or-later",
+  "title": "SSH over Wi-Fi (debugging)",
+  "description": "While installed, the head unit's root SSH can be reached from the Wi-Fi network the Store's uplink joined (port 22 and 2222). For debugging only: remove it when done.",
+  "uninstallable": true,
+  "mguHmi": [
+    "ID7"
+  ],
+  "files": [
+    {
+      "path": "wifi_ssh.js",
+      "from": "wifi_ssh.js",
+      "mode": "0644"
+    },
+    {
+      "path": "LICENSE",
+      "from": "LICENSE",
+      "mode": "0644"
+    }
+  ],
+  "units": [
+    {
+      "name": "wifi-ssh.service",
+      "from": "systemd/wifi-ssh.service"
+    }
+  ],
+  "enable": [
+    {
+      "unit": "wifi-ssh.service",
+      "target": "multi-user.target"
+    }
+  ],
+  "restart": [
+    "wifi-ssh.service"
+  ]
+}
