@@ -215,6 +215,10 @@ var aapdConf = require('./aapd_conf.js');
 /* The density the owner chose for Android Auto, and the head-unit restarts
  * asked for, kept across updates. */
 var STATE_DIR = process.env.WOC_STATE_DIR || '/var/opt/waze-on-cluster';
+/* The head unit's BMW font, copied next to the socket at each start for
+ * Maps on cluster's map on the whole cluster, which draws the speed in it:
+ * the app cannot read it on BMW's partition. */
+var BMW_FONT = process.env.WOC_BMW_FONT || '/mnt/dataro/dataro2/hmi/common/font/BMWTARG.ttf';
 var AA_DPI_FILE = path.join(STATE_DIR, 'aa-density');
 var AA_CARD_FILE = path.join(STATE_DIR, 'aa-card');
 /* The map size the owner chose for Android Auto (aapd_conf.js SIZES). */
@@ -2447,6 +2451,27 @@ function aaRevert(noRestart, removal, done) {
     });
 }
 
+/* BMW_FONT copied into dir (0644, by rename) unless a copy of its size is
+ * there already; logged, with the fonts in its folder when it cannot be. */
+function copyBmwFont(dir) {
+    var to = path.join(dir, path.basename(BMW_FONT));
+    try {
+        var size = fs.statSync(BMW_FONT).size;
+        try { if (fs.statSync(to).size === size) return; } catch (e) {}
+        var fd = fs.openSync(to + '.tmp', 'w', 0o644);
+        try { fs.fchmodSync(fd, 0o644); fs.writeFileSync(fd, fs.readFileSync(BMW_FONT)); } finally { fs.closeSync(fd); }
+        fs.renameSync(to + '.tmp', to);
+        log('the BMW font for the map on the whole cluster: ' + BMW_FONT + ' (' + size + ' bytes) copied to ' + to);
+    } catch (e) {
+        var fonts;
+        try {
+            fonts = fs.readdirSync(path.dirname(BMW_FONT)).filter(function (f) { return /\.(ttf|otf|ttc)$/i.test(f); }).join(' ') || 'none';
+        } catch (e2) { fonts = e2.code || e2.message; }
+        log('the BMW font for the map on the whole cluster not copied: ' + BMW_FONT + ': ' + (e.code || e.message) + ' (fonts there: ' + fonts + ')');
+        try { fs.unlinkSync(to + '.tmp'); } catch (e3) {}
+    }
+}
+
 /* A file in STATE_DIR, written whole by rename. */
 function saveFile(f, text) {
     try { fs.mkdirSync(STATE_DIR, 0o755); } catch (e) { if (e.code !== 'EEXIST') throw e; }
@@ -2960,6 +2985,7 @@ function main() {
     if (HOSTS_CAPTURE) captureCheck();
     var dir = path.dirname(SOCK);
     ensureDir(dir);
+    copyBmwFont(dir);
     moveFeatures();
     moveMapSettings();
     loadProfiles();

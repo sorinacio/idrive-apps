@@ -258,13 +258,22 @@ function glyph(font, ch, px) {
     return { w, h, left, top, advance, pixels };
 }
 
-/* The font at path (the BMW font by default), or null. */
-function load(path) {
+/* The font at path (the BMW font by default): { font, error }, error why
+ * there is none ('ENOENT', 'EACCES', ... or 'not a TrueType font'). */
+function open(path) {
+    let buf;
     try {
-        return parse(fs.readFileSync(path || BMW_FONT));
+        buf = fs.readFileSync(path || BMW_FONT);
     } catch (e) {
-        return null;
+        return { font: null, error: e.code || e.message };
     }
+    const font = parse(buf);
+    return font ? { font, error: '' } : { font: null, error: 'not a TrueType font' };
 }
 
-module.exports = { BMW_FONT, parse, glyph, load };
+/* The font at path (the BMW font by default), or null. */
+function load(path) {
+    return open(path).font;
+}
+
+module.exports = { BMW_FONT, parse, glyph, open, load };

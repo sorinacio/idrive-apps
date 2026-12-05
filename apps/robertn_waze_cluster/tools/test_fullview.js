@@ -64,7 +64,8 @@ class FakeCr extends EventEmitter {
 const fakeTtf = {
     BMW_FONT: '/fake/BMWTARG.ttf',
     missing: false,
-    load() { return this.missing ? null : {}; },
+    opened: [],
+    open(p) { this.opened.push(p); return this.missing ? { font: null, error: 'ENOENT' } : { font: {}, error: '' }; },
     glyph(font, ch, px) { return { w: 10, h: 20, left: 0, top: -20, advance: 12, pixels: Buffer.alloc(200, 255) }; }
 };
 
@@ -210,7 +211,18 @@ async function main() {
     FakeCr.last.hello({});
     r.send(30);
     eq([r.view.status().shown, r.view.status().why, FakeCr.last.hosts.size], [false, 'no BMW font', 0], 'no BMW font: BMW\'s window');
-    eq(fv.statusText(r.view.status()), "BMW font can't be read", 'the line: the font');
+    eq(fv.statusText(r.view.status()), "BMW font can't be read (ENOENT, ENOENT)", 'the line: the font, with each path\'s reason');
+    eq(fakeTtf.opened.slice(-2), [fv.FONT_COPY, '/fake/BMWTARG.ttf'], 'patchd\'s copy tried first, then BMW\'s own');
+    fakeTtf.missing = false;
+    const tried = fakeTtf.opened.length;
+    r.now += fv.FONT_RETRY_MS / 2;
+    r.send(30);
+    eq([r.view.status().shown, fakeTtf.opened.length], [false, tried], 'not tried again before FONT_RETRY_MS');
+    r.now += fv.FONT_RETRY_MS;
+    r.send(30);
+    eq([r.view.status().shown, r.view.status().fontError, FakeCr.last.hosts.has('map')], [true, '', true],
+        'tried again later (patchd copied it meanwhile): shown');
+    eq(fakeTtf.opened.slice(tried), [fv.FONT_COPY], 'the copy read first');
     ok(r.logs.some((l) => /warn: full view: the BMW font/.test(l)), 'and the log says so');
     fakeTtf.missing = false;
 

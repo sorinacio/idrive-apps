@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+patchd copies the head unit's BMW font (`/mnt/dataro/dataro2/hmi/common/font/BMWTARG.ttf`) next to its socket at each start, for Maps on cluster's map on the whole cluster, which draws the speed in it but cannot read it where BMW keeps it. The journal says whether it was copied, and which fonts the folder holds when not.
+
 ## 0.14.31
 
 patchd saves Maps on cluster's Map on the whole cluster (`cluster-view`, kept as `cluster_view` with the other map settings and per driver profile). The render leaves that setting to the app.

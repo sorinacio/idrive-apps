@@ -46,6 +46,10 @@ const SHADOW = { dx: 2, dy: 3, r: 2, alpha: 0.9 };
 const DIGITS = '0123456789-';
 const UNIT_TEXT = 'km/h';
 const STATE_FILE = '/var/opt/waze-on-cluster/map.state.conf';
+/* patchd's copy of the BMW font: an app cannot read BMW's own (ttf_glyphs.js
+ * BMW_FONT), tried after it. */
+const FONT_COPY = '/dev/shm/waze-on-cluster/BMWTARG.ttf';
+const FONT_RETRY_MS = 10000;  /* the font tried again this often while it cannot be read (patchd may copy it later) */
 const POLL_MS = 500;          /* the speed read this often, and on every change */
 const STALE_MS = 2000;        /* no speed for this long: back to BMW's window */
 const SETTINGS_MS = 1000;     /* the map settings read this often */
@@ -86,7 +90,7 @@ function statusText(s) {
     case 'render': return t('Waiting for Cluster renderer');
     case 'old': return t('Update Cluster renderer');
     case 'speed': return t('No speed from the car');
-    case 'font': return t("BMW font can't be read");
+    case 'font': return t("BMW font can't be read") + (s.fontError ? ` (${s.fontError})` : '');
     default: break;
     }
     if (s.hosting && s.hosting.state === 'live') return t('On the whole cluster');
@@ -167,7 +171,10 @@ class FullView extends EventEmitter {
         this.timers = [];
         this.proxy = null;
         this.retryAt = 0;
-        this.fontFailed = false;
+        this.fontPaths = opts.fontPaths || [FONT_COPY, this.ttf.BMW_FONT];
+        this.fontError = '';      /* why the font could not be read, each path's reason; '' once read */
+        this.fontTryAt = 0;       /* not tried again before this */
+        this.whyKey = 'off';      /* why and the font's reason, as last told */
     }
 
     start() {
@@ -190,7 +197,8 @@ class FullView extends EventEmitter {
     }
 
     status() {
-        return { want: this.want, shown: this.shown, why: this.why, code: this.code, kmh: this.kmh, hosting: this.hosting };
+        return { want: this.want, shown: this.shown, why: this.why, code: this.code, kmh: this.kmh, hosting: this.hosting,
+            fontError: this.fontError };
     }
 
     _readSettings() {
@@ -290,17 +298,33 @@ class FullView extends EventEmitter {
     }
 
     /* The layers, made once a connected service can draw them: the shadow
-     * under the digits, the unit under the speed. Hidden until shown. */
+     * under the digits, the unit under the speed. Hidden until shown. The
+     * font from the first of fontPaths that has the glyphs; none: tried
+     * again FONT_RETRY_MS later. */
     _makeLayers() {
-        if (this.layers || this.fontFailed) return !!this.layers;
-        const font = this.ttf.load();
-        const g = font && speedGlyphs(font, this.ttf, SPEED_PX, DIGITS);
-        const u = font && speedGlyphs(font, this.ttf, UNIT_PX, UNIT_TEXT);
+        if (this.layers) return true;
+        if (this.now() < this.fontTryAt) return false;
+        let g = null, u = null;
+        const errs = [];
+        for (const p of this.fontPaths) {
+            const o = this.ttf.open(p);
+            g = o.font && speedGlyphs(o.font, this.ttf, SPEED_PX, DIGITS);
+            u = g && speedGlyphs(o.font, this.ttf, UNIT_PX, UNIT_TEXT);
+            if (g && u) {
+                this.log.info(`full view: the BMW font from ${p}`);
+                break;
+            }
+            errs.push(o.font ? 'no digits' : o.error);
+        }
         if (!g || !u) {
-            this.fontFailed = true;
-            this.log.warn(`full view: the BMW font ${this.ttf.BMW_FONT} cannot be read: the map stays in BMW's window`);
+            const why = errs.join(', ');
+            if (why !== this.fontError)
+                this.log.warn(`full view: the BMW font cannot be read (${this.fontPaths.map((p, i) => p + ': ' + errs[i]).join('; ')}): the map stays in BMW's window`);
+            this.fontError = why;
+            this.fontTryAt = this.now() + FONT_RETRY_MS;
             return false;
         }
+        this.fontError = '';
         const { Font, Text } = this.text;
         const fonts = (gl) => {
             const f = Font.fromGlyphs(gl.line, gl.glyphs), s = Font.fromGlyphs(gl.line, gl.shadow);
@@ -354,11 +378,13 @@ class FullView extends EventEmitter {
             this.shown = show;
             this.log.info(`full view: ${show ? 'the map on the whole cluster' : 'the map in BMW\'s window (' + why + ')'}`);
         }
-        const changed = why !== this.why;
+        const key = why + (code === 'font' ? ': ' + this.fontError : '');
+        const changed = key !== this.whyKey;
+        this.whyKey = key;
         this.why = why;
         this.code = code;
         if (changed) this.emit('change');
     }
 }
 
-module.exports = { FullView, HOST, SPEED, UNIT, WHY, shownKmh, speedOf, readSettings, speedGlyphs, dilate, statusText, STALE_MS };
+module.exports = { FullView, HOST, SPEED, UNIT, WHY, FONT_COPY, FONT_RETRY_MS, shownKmh, speedOf, readSettings, speedGlyphs, dilate, statusText, STALE_MS };

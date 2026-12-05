@@ -58,7 +58,10 @@ var ENV = Object.assign({}, process.env, {
     WOC_REMOUNT_LOCK: path.join(dir, 'remount.lock'),
     WOC_MAP_SAVE_MS: String(SAVE_MS),
     WOC_SAVE_RETRY_MS: '300',
+    WOC_BMW_FONT: path.join(dir, 'BMWTARG.ttf'),
 });
+var FONT = Buffer.from('a font: patchd copies it as it is, whatever it holds');
+fs.writeFileSync(path.join(dir, 'BMWTARG.ttf'), FONT);
 var out = '';
 var p = null;
 function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
@@ -142,6 +145,9 @@ var A = 'a1b2c3d4-0000-4000-8000-000000000001', B = 'a1b2c3d4-0000-4000-8000-000
 
 (async function () {
     await start();
+    var copy = path.join(path.dirname(SOCK), 'BMWTARG.ttf');
+    ok('the BMW font copied next to the socket, readable by the app', fs.existsSync(copy) && fs.readFileSync(copy).equals(FONT) &&
+        (fs.statSync(copy).mode & 0o777) === 0o644 && !fs.existsSync(copy + '.tmp') && /BMW font .* copied to /.test(out), out);
     var first = fs.readFileSync(STATE, 'utf8');
     var r = await ask({ cmd: 'profile', id: A });
     await saved();

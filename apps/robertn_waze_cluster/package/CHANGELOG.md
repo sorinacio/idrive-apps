@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Map on the whole cluster reads the BMW font from the copy the waze-on-cluster released with it makes (the app cannot read it where BMW keeps it), and tries again every 10 s while it has none; the line under the box says why the font cannot be read.
+
 ## 0.6.23
 
 While Map on the whole cluster is ticked, a line under it says where the map is: on the whole cluster, or why it is still in BMW's window (Cluster renderer not running or too old, no speed from the car, the BMW font unreadable, or what the cluster renderer waits for).
