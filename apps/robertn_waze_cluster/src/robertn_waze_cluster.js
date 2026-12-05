@@ -11,7 +11,8 @@
  * settings for this driver checkbox (profile_sync.js; greyed while no driver
  * profile is detected), Cluster map (the shared render's map), the Hide
  * BMW's turn box checkbox (the render's setting; a press asks the render to
- * flip it), Logs. While any driver has own settings, Show on and the HUD's
+ * flip it), the Map on the whole cluster checkbox (fullview.js, patchd's
+ * cluster_view), Logs. While any driver has own settings, Show on and the HUD's
  * checkbox, slider and position buttons are greyed until the driver profile
  * is settled (profile_sync.js), and the line under Own settings says when
  * it cannot be read. HUD: HUD map (the map
@@ -71,6 +72,7 @@ const i18n = require('./i18n.js');
 const { WazeClusterControl, ZOOM_STEP, SHOWN_ON } = require('./waze_cluster_control.js');
 const { LogsControl, ROWS: LOGS_ROWS } = require('./logs_control.js');
 const { ProfileSync, sessionReader } = require('./profile_sync.js');
+const { FullView } = require('./fullview.js');
 
 let qrPngFn = null;
 function getQrPng() {
@@ -99,6 +101,7 @@ const AA_ZOOM_OUT_NAME = 'wocAaZoomOut';
 const AA_ZOOM_IN_NAME = 'wocAaZoomIn';
 const AA_CARD_NAME = 'wocAaCard';
 const GUIDE_NAME = 'wocGuide';
+const FULL_VIEW_NAME = 'wocFullView';
 const HEAD_GENERAL_NAME = 'wocHeadGeneral';
 const HEAD_HUD_NAME = 'wocHeadHud';
 const HUD_NAME = 'wocHud';
@@ -165,6 +168,9 @@ class WazeClusterApp extends OnlineApp {
         this._control.setWriteTarget(() => this._profiles.writeTarget(), (w) => this._profiles.confirmWrite(w),
             () => this._profiles.loading());
         this._control.on('refused', () => this._profiles.load());
+        /* the map on the whole cluster, page shown or not */
+        this._fullView = new FullView({ log: logger, someipBuilders });
+        this._control.setFullView(this._fullView);
         this._control.patch.on('connect', () => this._profiles.load());
 
         this.on('initialized', () => {
@@ -184,6 +190,7 @@ class WazeClusterApp extends OnlineApp {
     _appInitialized() {
         logger.info(`robertn_waze_cluster ${this.getAppId()} v${this._packageJson.version} starting`);
         this._profiles.start();
+        this._fullView.start();
         if (!this.rhmiApplication) {
             logger.info('no RhmiApplication for this start reason; initializing without a screen');
             return this.initialized();
@@ -228,7 +235,7 @@ class WazeClusterApp extends OnlineApp {
             return Promise.reject(new Error(`uiDescription has no ${STATE_NAME} or ${LOGS_STATE}`));
         }
         const names = [STATUS_NAME, MAP_NAME, RESTART_STATUS_NAME, ENABLE_NAME, DISABLE_NAME, WIFI_NAME, WIFI_HINT_NAME, AA_STATUS_NAME,
-            AA_ENABLE_NAME, AA_DISABLE_NAME, AA_ZOOM_NAME, AA_ZOOM_OUT_NAME, AA_ZOOM_IN_NAME, AA_CARD_NAME, RESTART_NAME, GUIDE_NAME,
+            AA_ENABLE_NAME, AA_DISABLE_NAME, AA_ZOOM_NAME, AA_ZOOM_OUT_NAME, AA_ZOOM_IN_NAME, AA_CARD_NAME, RESTART_NAME, GUIDE_NAME, FULL_VIEW_NAME,
             HEAD_GENERAL_NAME, HEAD_HUD_NAME, SHOW_ON_NAME, PROFILE_NAME, PROFILE_STATUS_NAME, HUD_NAME, HUD_KEEP_NAME, HUD_SIZE_NAME, HUD_POS_NAME]
             .concat(Object.values(HUD_MOVE_NAMES), [HUD_CENTRE_NAME, CAPTURE_NAME, CAPTURE_STATUS,
                 LOGS_NAME, LOGS_SAVE, LOGS_STATUS, LOGS_QR, LOGS_URL], LOGS_ROW_NAMES);
@@ -254,6 +261,12 @@ class WazeClusterApp extends OnlineApp {
              * decides what it shows */
             delete this._written[`selected:${GUIDE_NAME}`];
             this._control.toggleGuidance();
+        });
+        this._bind(FULL_VIEW_NAME, () => {
+            /* as for the turn box: the saved setting decides the tick */
+            delete this._written[`selected:${FULL_VIEW_NAME}`];
+            this._control.toggleClusterView();
+            this._render();
         });
         this._bind(HUD_KEEP_NAME, () => {
             /* as for the turn box: the render's answer decides the tick */
@@ -609,6 +622,9 @@ class WazeClusterApp extends OnlineApp {
         this._setEnabled(GUIDE_NAME, hide !== null && !unavailable && c.clusterOn() !== false);
         this._write(GUIDE_NAME, t("Hide BMW's turn box"));
         this._setSelected(GUIDE_NAME, !!hide && !unavailable);
+        this._write(FULL_VIEW_NAME, t('Map on the whole cluster'));
+        this._setSelected(FULL_VIEW_NAME, c.clusterView() === true);
+        this._setEnabled(FULL_VIEW_NAME, c.canSetClusterView());
         this._write(HUD_NAME, c.hudText());
         this._write(HUD_KEEP_NAME, t("Keep HUD map over BMW's pop-ups"));
         this._setSelected(HUD_KEEP_NAME, c.hudKeepShown() === true);
@@ -710,6 +726,7 @@ class WazeClusterApp extends OnlineApp {
         this._control.close();
         this._logs.close();
         this._profiles.stop();
+        this._fullView.stop();
         if (this._qr.file) {
             try {
                 fs.unlinkSync(this._qr.file);

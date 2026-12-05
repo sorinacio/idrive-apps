@@ -114,6 +114,8 @@ const SHOWN_ON = ['cluster', 'hud', 'both', 'off'];
  * HUD and reports the offset as far as it went. An asked size or place shows until the render's status has it,
  * HUD_ASKED_MS has passed, the render reconnects or patchd fails to save the size; then the render's own. */
 const HUD_MOVE_PX = 10, HUD_MOVE_MAX = 400, HUD_ASKED_MS = 300;
+/* how long the full view's box shows what was asked before patchd's saved setting */
+const VIEW_ASKED_MS = 5000;
 /* how long a load waits for the render to show the stored settings */
 const STORED_MS = 1000;
 const MOVES = { left: [-1, 0], right: [1, 0], up: [0, -1], down: [0, 1] };
@@ -449,7 +451,9 @@ class WazeClusterControl extends EventEmitter {
                 return;
             }
             pairs.forEach(([r, msg]) => {
-                this.render.send(r);
+                if (r) {   /* none for a setting only the app acts on (cluster_view) */
+                    this.render.send(r);
+                }
                 this.writes++;
                 this._inFlight++;
                 this.patch.send('profile' in w ? Object.assign({}, msg, { profile: w.profile, own: w.own }) : msg);
@@ -776,6 +780,45 @@ class WazeClusterControl extends EventEmitter {
             const keep = !this.hudKeepShown();
             this._write([[{ cmd: 'hud', hud_keep_shown: keep ? '1' : '0' }, { cmd: 'hud-keep-shown', on: keep ? 1 : 0 }]]);
         }
+    }
+
+    /* ---- the map on the whole cluster (fullview.js) ---- */
+    /* The app's full view, which follows patchd's cluster_view. */
+    setFullView(fv) {
+        this._fullView = fv;
+        this._askedView = null;
+        fv.on('change', () => {
+            if (this._askedView !== null && this._askedView === fv.setting()) {
+                this._askedView = null;
+            }
+            this.emit('change');
+        });
+    }
+    /* True while the map shows on the whole cluster as asked (or asked
+     * now), false while not; null while the page loads the driver
+     * profile's settings or there is no full view. */
+    clusterView() {
+        if (!this._fullView || this._loading()) {
+            return null;
+        }
+        return this._askedView !== null ? this._askedView : this._fullView.setting();
+    }
+    /* With patchd and the map on the cluster. */
+    canSetClusterView() {
+        return this.connectedPatch() && this.clusterOn() !== false && this.clusterView() !== null && !this.busy();
+    }
+    /* Flips it: patchd saves it, and the full view follows the saved
+     * setting; the box shows what was asked until then (or VIEW_ASKED_MS). */
+    toggleClusterView() {
+        if (!this.canSetClusterView()) {
+            return;
+        }
+        const on = !this.clusterView();
+        this._askedView = on;
+        clearTimeout(this._askedViewTimer);
+        this._askedViewTimer = setTimeout(() => { this._askedView = null; this.emit('change'); }, VIEW_ASKED_MS);
+        this._write([[null, { cmd: 'cluster-view', on: on ? 1 : 0 }]]);
+        this.emit('change');
     }
 
     hudPositionText() {
@@ -1306,7 +1349,7 @@ class WazeClusterControl extends EventEmitter {
             this._noteCardAsked(msg);
             this._wake();
             this.emit('change');
-        } else if (/^(cluster|hud|hud-size|hud-pos|hud-keep-shown)-reply$/.test(msg.ev)) {
+        } else if (/^(cluster|hud|hud-size|hud-pos|hud-keep-shown|cluster-view)-reply$/.test(msg.ev)) {
             if (!msg.ok) {
                 this._log.info(`patchd did not save the setting: ${msg.reason || 'refused'}`);
             }

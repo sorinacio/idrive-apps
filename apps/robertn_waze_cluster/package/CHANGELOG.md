@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Map on the whole cluster: the phone's map covers the middle of the cluster, between and over the dials, fading out along their rings and above the bottom strip, and the speed is drawn over the left dial in the head unit's own BMW font, as the stock speedometer reads it. The map goes back to BMW's window by itself whenever the speed is not read for 2 s, the BMW font cannot be read, or the cluster renderer cannot draw it, and when the app stops. The app now starts with the head unit, so the map can show there without opening it. Needs the cluster-render and waze-on-cluster released with it.
+
 ## 0.6.21
 
 Starts sooner and uses less memory once the Store's deploy tool builds it with a fast start: half the code to load, and its first steps run side by side.
