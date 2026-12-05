@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.25
+
 Numbered above robertnisipeanu/idrive-apps' 0.8.24 so the Store offers this build in its place on a car that took that one: this fork's 0.8.24 had the same number, so a car with Robert's kept it, without the dials' mask. Nothing else changed.
 
 ## 0.8.24
