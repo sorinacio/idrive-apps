@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.14.33
+
 patchd looks for the BMW font in `/mnt/dataro/dataro1` and then `/mnt/dataro/dataro2` (`hmi/common/font/BMWTARG.ttf`) and copies the first it finds: on firmware P18_23w44 it is in dataro1 and dataro2 is empty, so 0.14.32 copied nothing and the map stayed in BMW's window. The journal names each folder's reason when neither has it.
 
 ## 0.14.32
