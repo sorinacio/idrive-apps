@@ -73,6 +73,7 @@ const { WazeClusterControl, ZOOM_STEP, SHOWN_ON } = require('./waze_cluster_cont
 const { LogsControl, ROWS: LOGS_ROWS } = require('./logs_control.js');
 const { ProfileSync, sessionReader } = require('./profile_sync.js');
 const { FullView } = require('./fullview.js');
+const { BcWidget } = require('./bc_widget.js');
 
 let qrPngFn = null;
 function getQrPng() {
@@ -125,6 +126,8 @@ const LOGS_URL = 'wocLogsUrl';
 const LOGS_ROW_NAMES = Array.from({ length: LOGS_ROWS }, (_, i) => `wocLogsRow${i + 1}`);
 const ROW_CHARS = 90;
 const PRESS_DEDUPE_MS = 400;
+const BC_PATCH_WAIT_MS = 8000;   /* a BC long press with the page hidden: patchd waited for this long */
+const BC_CLOSE_MS = 3000;        /* then the sockets it opened closed again after this */
 const HIDE_SETTLE_MS = 800;
 const LANG_INIT_WAIT_MS = 150;
 const HMI_CONTEXT = ['de.bmw.infotainment.hmi.hmicontext.HMIContext', 'HMI_CID'];
@@ -169,8 +172,11 @@ class WazeClusterApp extends OnlineApp {
         this._control.setWriteTarget(() => this._profiles.writeTarget(), (w) => this._profiles.confirmWrite(w),
             () => this._profiles.loading());
         this._control.on('refused', () => this._profiles.load());
-        /* the map on the whole cluster, page shown or not */
-        this._fullView = new FullView({ log: logger, someipBuilders });
+        /* the map on the whole cluster, page shown or not, with the on-board
+         * computer's pages; a long press on the BC button flips it */
+        this._bc = new BcWidget({ log: logger, someipBuilders });
+        this._bc.on('long', () => this._bcLong());
+        this._fullView = new FullView({ log: logger, someipBuilders, widget: this._bc });
         this._control.setFullView(this._fullView);
         this._control.patch.on('connect', () => this._profiles.load());
 
@@ -192,6 +198,7 @@ class WazeClusterApp extends OnlineApp {
         logger.info(`robertn_waze_cluster ${this.getAppId()} v${this._packageJson.version} starting`);
         this._profiles.start();
         this._fullView.start();
+        this._bc.start();
         if (!this.rhmiApplication) {
             logger.info('no RhmiApplication for this start reason; initializing without a screen');
             return this.initialized();
@@ -440,6 +447,54 @@ class WazeClusterApp extends OnlineApp {
         this._setVisible(true);
         return Promise.resolve(this.rhmiApplication.openEntryState(uuid))
             .catch((err) => logger.warn(`openEntryState failed: ${err && err.message}`));
+    }
+
+    /* A long press on the BC button: the map between the whole cluster and
+     * BMW's window, as the box flips it. With the page hidden the sockets
+     * are closed: opened for it (as the page opens them), the setting
+     * written once patchd and the driver profile's settings are there, and
+     * closed again BC_CLOSE_MS later unless the page shows by then. */
+    _bcLong() {
+        const c = this._control;
+        if (this._shutdownPromise || this._bcWaiting) {
+            return;
+        }
+        if (c.canSetClusterView()) {
+            c.toggleClusterView();
+            this._render();
+            return;
+        }
+        this._bcWaiting = true;
+        const opened = !this._visible;
+        if (opened) {
+            c.open();
+        }
+        const t0 = Date.now();
+        const done = (what) => {
+            this._bcWaiting = false;
+            logger.info(`BC long press: ${what}`);
+            if (opened) {
+                setTimeout(() => {
+                    if (!this._visible && !this._shutdownPromise) {
+                        c.close();
+                    }
+                }, BC_CLOSE_MS);
+            }
+            this._render();
+        };
+        const tryIt = () => {
+            if (this._shutdownPromise) {
+                done('stopping');
+            } else if (c.canSetClusterView()) {
+                c.toggleClusterView();
+                done(`map on the whole cluster ${c.clusterView() ? 'on' : 'off'}`);
+            } else if (Date.now() - t0 > BC_PATCH_WAIT_MS) {
+                done('patchd or the map settings not there; nothing changed');
+            } else {
+                setTimeout(tryIt, 200);
+            }
+        };
+        tryIt();
     }
 
     /* ---- visibility ---- */
@@ -732,6 +787,7 @@ class WazeClusterApp extends OnlineApp {
         this._logs.close();
         this._profiles.stop();
         this._fullView.stop();
+        this._bc.stop();
         if (this._qr.file) {
             try {
                 fs.unlinkSync(this._qr.file);

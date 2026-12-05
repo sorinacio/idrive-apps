@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+The panel gives way to the steering wheel's phone and media lists (slot 0x202, `panel_yield_slots = 0x202`): with a map on the whole cluster, the phone button's call list closed again after a second, because the panel was asked for again while the list showed.
+
 ## 0.8.25
 
 Numbered above robertnisipeanu/idrive-apps' 0.8.24 so the Store offers this build in its place on a car that took that one: this fork's 0.8.24 had the same number, so a car with Robert's kept it, without the dials' mask. Nothing else changed.

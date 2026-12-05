@@ -78,6 +78,35 @@
       "broadcasts": [
         "currentUserOnChange"
       ]
+    },
+    "de.bmw.infotainment.KombiIF": {
+      "instances": [
+        "1"
+      ],
+      "attributes": {
+        "statusBordcomputerAverage": "rs",
+        "statusBordcomputerElectricData": "rs",
+        "statusBordcomputerTravelData": "rs",
+        "statusRangeTankStatus": "rs",
+        "displayRangeElectricVehicle": "rs"
+      }
+    },
+    "de.bmw.infotainment.drivingexcitement.Efficiencytainment2": {
+      "instances": [
+        "1"
+      ],
+      "attributes": {
+        "statusChargeOfBatteryHybrid": "rs"
+      }
+    },
+    "de.bmw.body.Light": {
+      "instances": [
+        "1"
+      ],
+      "attributes": {
+        "IndicatorSteeringColumn": "s",
+        "IndicatorSteeringColumnComplete": "s"
+      }
     }
   },
   "services": {

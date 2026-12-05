@@ -22,13 +22,18 @@
  * own slot and the stock speed shows again. The app stopping or crashing
  * does the same (cluster-render ends a gone client's hosts).
  *
+ * With a BcWidget (bc_widget.js) it also draws the on-board computer's pages
+ * on the right, where the KOMBI takes BMW's own widget away while the map is
+ * on the whole cluster, and turns them with the BC button.
+ *
  * Node 8.
  */
 'use strict';
 
 const fs = require('fs');
 const EventEmitter = require('events');
-const { t } = require('./i18n.js');
+const i18n = require('./i18n.js');
+const { t } = i18n;
 
 /* The map's part on the panel: the 1088x480 map's rows 50 to 410, at 1.5
  * times, over the panel's middle (the rect Cockpit+ fitted to the KOMBI4's
@@ -43,6 +48,15 @@ const UNIT = { x: 300, y: 410, w: 300, h: 40 };
 const SPEED_PX = 84;          /* the digits' em; each font made at the size it is drawn */
 const UNIT_PX = 34;           /* the unit's */
 const SHADOW = { dx: 2, dy: 3, r: 2, alpha: 0.9 };
+/* The on-board computer's pages over the right dial's middle, where BMW's
+ * widget is, mirroring the speed: a title, then three rows of a label over
+ * its value, left-aligned. Panel pixels; the rows' tops. */
+const WIDGET = { x: 1330, w: 330, title: 214, label: 256, value: 282, row: 80 };
+const WIDGET_LABEL_PX = 24;   /* the title's and the labels' em */
+const WIDGET_VALUE_PX = 32;   /* the values' */
+const WIDGET_GLYPHS = 32;     /* the most glyphs a widget line holds */
+const WIDGET_TITLE_RGBA = [0.71, 0.74, 0.78, 1];
+const WIDGET_LABEL_RGBA = [0.5, 0.72, 0.94, 1];
 const DIGITS = '0123456789-';
 const UNIT_TEXT = 'km/h';
 const STATE_FILE = '/var/opt/waze-on-cluster/map.state.conf';
@@ -127,14 +141,19 @@ function dilate(g, r) {
 
 /* chars' glyphs and their shadow's as Font.fromGlyphs takes them (top from
  * the line's top), in a line just high enough, or null when the font lacks
- * one. */
-function speedGlyphs(font, ttf, px, chars) {
+ * one (missing: an array to collect those it lacks instead, skipped). */
+function speedGlyphs(font, ttf, px, chars, missing) {
     const gs = [];
     for (const ch of Array.from(new Set(Array.from(chars)))) {
         const g = ttf.glyph(font, ch, px);
-        if (!g) return null;
+        if (!g) {
+            if (!missing) return null;
+            missing.push(ch);
+            continue;
+        }
         gs.push(Object.assign({ char: ch }, g));
     }
+    if (!gs.length) return null;
     const above = Math.max.apply(null, gs.map((g) => (g.w ? -g.top : 0))) + SHADOW.r + 1;
     const below = Math.max.apply(null, gs.map((g) => (g.w ? g.top + g.h : 0))) + SHADOW.r + 1;
     const line = above + below;
@@ -175,6 +194,14 @@ class FullView extends EventEmitter {
         this.fontError = '';      /* why the font could not be read, each path's reason; '' once read */
         this.fontTryAt = 0;       /* not tried again before this */
         this.whyKey = 'off';      /* why and the font's reason, as last told */
+        this.font = null;         /* the BMW font read, for the widget's glyphs */
+        this.widget = opts.widget || null;
+        this.wl = null;           /* the widget's layers: { lang, texts: { key: Text }, fonts: [refs], shown: { key: string } } */
+        if (this.widget) {
+            this.widget.on('change', () => this._renderWidget());
+            /* the BC button turns the page only while the pages show */
+            this.widget.on('click', () => { if (this.shown) this.widget.next(); });
+        }
     }
 
     start() {
@@ -293,6 +320,7 @@ class FullView extends EventEmitter {
         this.cr.close();
         this.cr = null;
         this.layers = null;
+        this.wl = null;
         this.shown = false;
         this.hosting = null;
     }
@@ -312,6 +340,7 @@ class FullView extends EventEmitter {
             u = g && speedGlyphs(o.font, this.ttf, UNIT_PX, UNIT_TEXT);
             if (g && u) {
                 this.log.info(`full view: the BMW font from ${p}`);
+                this.font = o.font;
                 break;
             }
             errs.push(o.font ? 'no digits' : o.error);
@@ -344,7 +373,83 @@ class FullView extends EventEmitter {
         };
         this.layers.unitShadow.set(UNIT_TEXT);
         this.layers.unit.set(UNIT_TEXT);
+        this._makeWidgetLayers();
         return true;
+    }
+
+    /* The widget's layers for the display language: its words' glyphs and
+     * the values' in two sizes, each with a shadow, the pages' words in
+     * English where the font lacks a letter of the language's. Made again
+     * when the language changes. */
+    _makeWidgetLayers() {
+        if (!this.widget || !this.font || !this.cr) return;
+        const lang = i18n.language();
+        if (this.wl && this.wl.lang === lang) return;
+        this._dropWidgetLayers();
+        const missing = [];
+        let chars = require('./bc_widget.js').allTexts();
+        let english = false;
+        let lab = speedGlyphs(this.font, this.ttf, WIDGET_LABEL_PX, chars, missing);
+        if (missing.length) {
+            english = true;
+            this.log.info(`full view: the BMW font lacks ${missing.length} letters of ${lang}: the pages in English`);
+            this.widget.english = true;
+            chars = require('./bc_widget.js').allTexts((w) => w);
+            lab = speedGlyphs(this.font, this.ttf, WIDGET_LABEL_PX, chars, []);
+        } else {
+            this.widget.english = false;
+        }
+        const val = speedGlyphs(this.font, this.ttf, WIDGET_VALUE_PX, chars, []);
+        if (!lab || !val) return;
+        const { Font, Text } = this.text;
+        const fonts = [];
+        const make = (gl) => {
+            const f = Font.fromGlyphs(gl.line, gl.glyphs), sh = Font.fromGlyphs(gl.line, gl.shadow);
+            const o = { f: f, ref: f.asset(this.cr, 'panel'), s: sh, sref: sh.asset(this.cr, 'panel'), line: gl.line };
+            fonts.push(o.ref, o.sref);
+            return o;
+        };
+        const L = make(lab), V = make(val);
+        const black = [0, 0, 0, SHADOW.alpha], white = [1, 1, 1, 1];
+        const texts = {};
+        const line = (key, F, y, color) => {
+            const at = { target: 'panel', klass: 'overlay', x: WIDGET.x, y: y, w: WIDGET.w, h: F.line, align: 'left',
+                maxGlyphs: WIDGET_GLYPHS, visible: this.shown };
+            texts[key + 'Shadow'] = new Text(this.cr, F.s, F.sref, Object.assign({}, at, { z: 12, x: at.x + 1, y: at.y + 2, color: black }));
+            texts[key] = new Text(this.cr, F.f, F.ref, Object.assign({}, at, { z: 13, color: color }));
+        };
+        line('title', L, WIDGET.title, WIDGET_TITLE_RGBA);
+        for (let i = 0; i < 3; i++) {
+            line('label' + i, L, WIDGET.label + i * WIDGET.row, WIDGET_LABEL_RGBA);
+            line('value' + i, V, WIDGET.value + i * WIDGET.row, white);
+        }
+        this.wl = { lang: lang, english: english, texts: texts, fonts: fonts, shown: {} };
+        this._renderWidget();
+    }
+
+    _dropWidgetLayers() {
+        if (!this.wl) return;
+        Object.keys(this.wl.texts).forEach((k) => this.wl.texts[k].drop());
+        if (this.cr) this.wl.fonts.forEach((r) => { if (r) this.cr.drop(r); });
+        this.wl = null;
+    }
+
+    /* The page into the widget's lines; a line sent only when it changed. */
+    _renderWidget() {
+        if (!this.wl) return;
+        const p = this.widget.page();
+        const lines = { title: p.title };
+        for (let i = 0; i < 3; i++) {
+            const r = p.rows[i] || ['', ''];
+            lines['label' + i] = r[0];
+            lines['value' + i] = r[1];
+        }
+        Object.keys(lines).forEach((k) => {
+            if (this.wl.shown[k] === lines[k]) return;
+            this.wl.shown[k] = lines[k];
+            this.wl.texts[k].set(lines[k]);
+            this.wl.texts[k + 'Shadow'].set(lines[k]);
+        });
     }
 
     /* Shown when wanted, connected to a service that draws it, with the BMW
@@ -363,6 +468,7 @@ class FullView extends EventEmitter {
             const s = String(shownKmh(this.kmh));
             this.layers.speed.set(s);
             this.layers.speedShadow.set(s);
+            this._makeWidgetLayers();   /* again after a change of language */
         }
         /* The client keeps what is set (and sends it once connected): hidden
          * and unhosted also while it is not connected, so a reconnect brings
@@ -371,6 +477,8 @@ class FullView extends EventEmitter {
             if (cr) {
                 if (this.layers)
                     Object.keys(this.layers).forEach((k) => { if (this.layers[k].ref) cr.set(this.layers[k].ref, { visible: show }); });
+                if (this.wl)
+                    Object.keys(this.wl.texts).forEach((k) => { if (this.wl.texts[k].ref) cr.set(this.wl.texts[k].ref, { visible: show }); });
                 if (show) cr.host('panel', HOST);
                 else cr.unhost('map');
             }
@@ -387,4 +495,4 @@ class FullView extends EventEmitter {
     }
 }
 
-module.exports = { FullView, HOST, SPEED, UNIT, WHY, FONT_COPY, FONT_RETRY_MS, shownKmh, speedOf, readSettings, speedGlyphs, dilate, statusText, STALE_MS };
+module.exports = { FullView, HOST, SPEED, UNIT, WIDGET, WHY, FONT_COPY, FONT_RETRY_MS, shownKmh, speedOf, readSettings, speedGlyphs, dilate, statusText, STALE_MS };
