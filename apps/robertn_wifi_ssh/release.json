@@ -1,0 +1,1 @@
+{"build":"node tools/build.js","requires":{"wifi-ssh":"next"},"uninstallable":true,"mguHmi":["ID7"]}

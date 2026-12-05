@@ -2,18 +2,28 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 'use strict';
 /* wifi_ssh — the head unit's root SSH on the network mgu-uplink joined (a
- * home Wi-Fi), for as long as the tool is installed. For debugging only:
+ * home Wi-Fi), switched on and off by the SSH Wi-Fi app. For debugging only:
  * anyone on that network who holds the unit's root key gets in. Remove the
  * tool from the Store when done; its stop takes every rule out.
  *
- *   node wifi_ssh.js run    keeps the rules and the relay until SIGTERM, then
- *                           removes the rules and exits 0
+ *   node wifi_ssh.js run    keeps the switch, the rules and the relay until
+ *                           SIGTERM, then removes the rules and exits 0
  *   node wifi_ssh.js close  removes every rule tagged COMMENT (the unit's
  *                           ExecStopPost, however run ended)
  *
- * The interfaces: those mgu-uplink guards, the iifnames in its table inet
- * mgu_uplink chain input (the uplink's, and the Wi-Fi's while it has it).
- * For each, checked every CHECK_MS (mgu-uplink writes its table anew when an
+ * The switch: on or off in STATE ({"on": true}; on when the file is absent,
+ * so an install alone opens it). The app asks through DIR (root:tm_oap_app,
+ * 2770, every OAP app has that group): it writes "on" or "off" to
+ * DIR/request (by rename); taken within REQUEST_MS, saved, removed.
+ *
+ * The status, DIR/status.json (0644), rewritten at each check and on each
+ * change: { on, open: [interfaces], interface, ip, network, kind, ports,
+ * updated (ms), error }. network: the Wi-Fi's name (or the device's), from
+ * mgu-uplink's status.json; interface and ip: its lease.
+ *
+ * While on, for each interface mgu-uplink guards (the iifnames in its table
+ * inet mgu_uplink chain input: the uplink's, and the Wi-Fi's while it has
+ * it), checked every CHECK_MS (mgu-uplink writes its table anew when an
  * interface or the lease changes, and a ruleset load of the unit's firewall
  * drops ours), one rule tagged COMMENT inserted at the top of:
  *   - inet mgu_uplink input, which drops anything else that comes in there
@@ -22,7 +32,8 @@
  *     it does not accept.
  *     iifname "<if>" tcp dport { 22, 2222 } accept comment "wifi-ssh"
  * A rule of ours for an interface that is gone is removed. Without the
- * mgu_uplink table (mgu-uplink stopped, no uplink) nothing is open.
+ * mgu_uplink table (mgu-uplink stopped, no uplink) nothing is open. Off:
+ * none of ours, no relay.
  *
  * Port 22 is the unit's sshd itself when it listens on every address. The
  * relay on RELAY_PORT reaches it wherever it listens (its address read from
@@ -34,12 +45,18 @@
 var cp = require('child_process');
 var fs = require('fs');
 var net = require('net');
+var path = require('path');
 
 var COMMENT = 'wifi-ssh';
 var SSH_PORT = 22;
 var RELAY_PORT = Number(process.env.WIFI_SSH_RELAY_PORT) || 2222;
 var CHECK_MS = Number(process.env.WIFI_SSH_CHECK_MS) || 3000;
+var REQUEST_MS = Number(process.env.WIFI_SSH_REQUEST_MS) || 1000;
+var DIR = process.env.WIFI_SSH_DIR || '/dev/shm/wifi-ssh';
+var STATE = process.env.WIFI_SSH_STATE || '/var/opt/wifi-ssh/state.json';
+var GROUP = process.env.WIFI_SSH_GROUP === undefined ? 'tm_oap_app' : process.env.WIFI_SSH_GROUP;
 var LEASE = process.env.WIFI_SSH_LEASE || '/run/mgu-uplink/lease.json';
+var UPLINK_STATUS = process.env.WIFI_SSH_UPLINK_STATUS || '/run/mgu-uplink/status.json';
 var PROC_TCP = process.env.WIFI_SSH_PROC_TCP || '/proc/net/tcp';
 var PROC_TCP6 = process.env.WIFI_SSH_PROC_TCP6 || '/proc/net/tcp6';
 var UPLINK = ['inet', 'mgu_uplink', 'input'];
@@ -124,14 +141,31 @@ function close(nft) {
     return seq([UPLINK, UNIT], function (chain) { return keep(nft, chain, []); });
 }
 
-/* The lease mgu-uplink holds: { interface, ip } or null. */
-function lease() {
+function readJson(file) {
     try {
-        var l = JSON.parse(fs.readFileSync(LEASE, 'utf8'));
-        return l && l.ip ? l : null;
+        return JSON.parse(fs.readFileSync(file, 'utf8'));
     } catch (e) {
         return null;
     }
+}
+
+/* A file written whole by rename. */
+function writeFile(file, text, mode) {
+    var tmp = file + '.tmp';
+    fs.writeFileSync(tmp, text, { mode: mode });
+    fs.chmodSync(tmp, mode);
+    fs.renameSync(tmp, file);
+}
+
+/* Where the uplink is: { interface, ip, network, kind } (null fields when
+ * not known). */
+function where() {
+    var l = readJson(LEASE) || {};
+    var s = readJson(UPLINK_STATUS) || {};
+    var d = s.device || {};
+    var w = s.wifi || {};
+    var network = d.kind === 'wifi' ? (w.ssid || d.name || null) : (d.name || null);
+    return { interface: l.interface || null, ip: l.ip || null, network: network, kind: d.kind || null };
 }
 
 /* Where the unit's sshd listens: '127.0.0.1' for a wildcard or loopback
@@ -170,22 +204,98 @@ function relay(port, log, target) {
     return server;
 }
 
-/* run: the check every CHECK_MS and the relay, until SIGTERM. */
+/* DIR for the app: root:GROUP 2770 (without GROUP, or when it cannot be
+ * given: 0777). */
+function prepareDir(log) {
+    try { fs.mkdirSync(DIR); } catch (e) { if (e.code !== 'EEXIST') throw e; }
+    if (!fs.lstatSync(DIR).isDirectory()) throw new Error(DIR + ' is not a folder');
+    try {
+        if (!GROUP) throw new Error('no group');
+        var line = fs.readFileSync('/etc/group', 'utf8').split('\n')
+            .filter(function (l) { return l.split(':')[0] === GROUP; })[0];
+        if (!line) throw new Error('no group ' + GROUP);
+        fs.chownSync(DIR, 0, Number(line.split(':')[2]));
+        fs.chmodSync(DIR, parseInt('2770', 8));
+    } catch (e) {
+        if (GROUP) log(DIR + ': ' + e.message + ': open to all');
+        fs.chmodSync(DIR, parseInt('777', 8));
+    }
+}
+
+/* The switch as saved: true unless STATE says off. */
+function savedOn() {
+    var s = readJson(STATE);
+    return !(s && s.on === false);
+}
+
+/* The app's request, taken: true (on), false (off) or null (none). */
+function takeRequest() {
+    var file = path.join(DIR, 'request');
+    var text;
+    try {
+        text = fs.readFileSync(file, 'utf8').trim();
+    } catch (e) {
+        return null;
+    }
+    try { fs.unlinkSync(file); } catch (e) { /* gone already */ }
+    return text === 'on' ? true : text === 'off' ? false : null;
+}
+
+/* run: the switch, the check every CHECK_MS and the relay while on, until
+ * SIGTERM. */
 function run(nft, log, signals) {
     nft = nft || execNft;
     signals = signals || process;
     log = log || function (line) { console.log('wifi-ssh: ' + line); };
-    var server = relay(RELAY_PORT, log);
-    var chain = Promise.resolve(), last = null, timer = null, stopping = false;
+    prepareDir(log);
+    var on = savedOn();
+    log('switched ' + (on ? 'on' : 'off') + ' at start');
+    var server = null, closed = false;
+    var chain = Promise.resolve(), last = null, timers = [], stopping = false, queued = false;
+    function status(open, error) {
+        var w = where();
+        var s = { on: on, open: open, interface: w.interface, ip: w.ip, network: w.network, kind: w.kind,
+            ports: [SSH_PORT, RELAY_PORT], updated: Date.now(), error: error || null };
+        try {
+            writeFile(path.join(DIR, 'status.json'), JSON.stringify(s) + '\n', parseInt('644', 8));
+        } catch (e) {
+            if (e.message !== last) log(DIR + ': ' + e.message);
+        }
+        return s;
+    }
     function check() {
-        chain = chain.then(function () { return stopping ? null : ensure(nft); }).then(function (ifs) {
+        if (queued) return chain;
+        queued = true;
+        chain = chain.then(function () {
+            queued = false;
+            if (stopping) return null;
+            var asked = takeRequest();
+            if (asked !== null && asked !== on) {
+                on = asked;
+                log('switched ' + (on ? 'on' : 'off') + ' by the app');
+                try {
+                    writeFile(STATE, JSON.stringify({ on: on }) + '\n', parseInt('644', 8));
+                } catch (e) {
+                    log(STATE + ': ' + e.message);
+                }
+            }
+            if (!on) {
+                if (server) { server.close(); server = null; }
+                if (closed) return [];
+                return close(nft).then(function () { closed = true; return []; });
+            }
+            closed = false;
+            if (!server) server = relay(RELAY_PORT, log);
+            return ensure(nft);
+        }).then(function (ifs) {
             if (ifs === null) return;
-            var l = lease();
-            var now = ifs.length ? 'open on ' + ifs.join(', ') + (l ? ' (' + l.interface + ' ' + l.ip + '): ssh root@' + l.ip +
-                ', or -p ' + RELAY_PORT : '') : 'nothing to open: no interface mgu-uplink guards';
+            var s = status(ifs);
+            var now = !on ? 'off' : ifs.length ? 'open on ' + ifs.join(', ') + (s.ip ? ' (' + (s.network || s.interface) + '): ssh root@' + s.ip +
+                ', or -p ' + RELAY_PORT : '') : 'on, nothing to open: no interface mgu-uplink guards';
             if (now !== last) log(now);
             last = now;
         }, function (err) {
+            status([], err.message);
             if (err.message !== last) log(err.message);
             last = err.message;
         });
@@ -195,14 +305,17 @@ function run(nft, log, signals) {
         var stop = function () {
             if (stopping) return;
             stopping = true;
-            clearInterval(timer);
-            server.close();
+            timers.forEach(clearInterval);
+            if (server) server.close();
             chain.then(function () { return close(nft); }).then(function () { log('closed'); },
                 function (err) { log(err.message); }).then(resolve);
         };
         signals.on('SIGTERM', stop);
         signals.on('SIGINT', stop);
-        timer = setInterval(check, CHECK_MS);
+        timers.push(setInterval(check, CHECK_MS));
+        timers.push(setInterval(function () {
+            if (fs.existsSync(path.join(DIR, 'request'))) check();
+        }, REQUEST_MS));
         check();
     });
 }
@@ -220,4 +333,4 @@ if (require.main === module) {
 }
 
 module.exports = { ensure: ensure, close: close, keep: keep, guarded: guarded, sshTarget: sshTarget, relay: relay, run: run,
-    COMMENT: COMMENT, RELAY_PORT: RELAY_PORT };
+    where: where, COMMENT: COMMENT, RELAY_PORT: RELAY_PORT };

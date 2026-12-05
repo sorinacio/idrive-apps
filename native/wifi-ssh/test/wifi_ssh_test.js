@@ -2,8 +2,24 @@
 'use strict';
 /* wifi_ssh.js against a fake nft holding the two chains, and its relay over
  * real TCP on loopback.  node native/wifi-ssh/test/wifi_ssh_test.js */
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const net = require('net');
+const { EventEmitter } = require('events');
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'wifi-ssh-'));
+Object.assign(process.env, {
+    WIFI_SSH_DIR: path.join(TMP, 'shm'),
+    WIFI_SSH_STATE: path.join(TMP, 'state.json'),
+    WIFI_SSH_GROUP: '',
+    WIFI_SSH_LEASE: path.join(TMP, 'lease.json'),
+    WIFI_SSH_UPLINK_STATUS: path.join(TMP, 'uplink.json'),
+    WIFI_SSH_RELAY_PORT: String(20000 + Math.floor(Math.random() * 20000)),
+    WIFI_SSH_CHECK_MS: '60',
+    WIFI_SSH_REQUEST_MS: '20'
+});
 const w = require('../wifi_ssh.js');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 let failed = 0, passed = 0;
 function ok(what, cond, detail) {
@@ -74,7 +90,7 @@ const UPLINK_RULES = (i) => [
     const nft = fakeNft(chains);
     let ifs = await w.ensure(nft);
     ok('the interface mgu-uplink guards', JSON.stringify(ifs) === '["wlan0"]', JSON.stringify(ifs));
-    const want = 'iifname "wlan0" tcp dport { 22, 2222 } accept comment "wifi-ssh"';
+    const want = `iifname "wlan0" tcp dport { 22, ${w.RELAY_PORT} } accept comment "wifi-ssh"`;
     ok('mgu_uplink input: ours at the top', chains['inet mgu_uplink input'][0] === want, chains['inet mgu_uplink input'].join('\n'));
     ok('ip filter input: ours at the top', chains['ip filter input'][0] === want, chains['ip filter input'].join('\n'));
     const n = nft.calls.length;
@@ -131,6 +147,45 @@ const UPLINK_RULES = (i) => [
     ok('relay: both ways to the sshd', got === 'SSH-2.0-fake\r\necho:hi', JSON.stringify(got));
     ok('relay: logged', logs.some((l) => /relay on port \d+/.test(l)), logs.join('\n'));
     relay.close(); fwd.close(); sshd.close();
+
+    /* run: the switch, the status, the request */
+    fs.writeFileSync(process.env.WIFI_SSH_LEASE, JSON.stringify({ interface: 'wlan0', ip: '192.168.0.57', prefix: 24 }));
+    fs.writeFileSync(process.env.WIFI_SSH_UPLINK_STATUS, JSON.stringify({ device: { kind: 'wifi', name: 'Home' }, state: 'online',
+        wifi: { ssid: 'Home', link: 'online' } }));
+    const rc = { 'inet mgu_uplink input': UPLINK_RULES('wlan0'), 'ip filter input': ['counter drop'] };
+    const rnft = fakeNft(rc);
+    const sig = new EventEmitter();
+    const rlog = [];
+    const done = w.run(rnft, (l) => rlog.push(l), sig);
+    await sleep(200);
+    const st = () => JSON.parse(fs.readFileSync(path.join(process.env.WIFI_SSH_DIR, 'status.json'), 'utf8'));
+    let s1 = st();
+    ok('run: on at start without a saved switch', s1.on === true && JSON.stringify(s1.open) === '["wlan0"]', JSON.stringify(s1));
+    ok('run: the status says where', s1.ip === '192.168.0.57' && s1.network === 'Home' && s1.kind === 'wifi' && s1.interface === 'wlan0' &&
+        JSON.stringify(s1.ports) === JSON.stringify([22, w.RELAY_PORT]) && Date.now() - s1.updated < 1000, JSON.stringify(s1));
+    ok('run: the rules in', rc['inet mgu_uplink input'][0].includes('wifi-ssh') && rc['ip filter input'][0].includes('wifi-ssh'));
+    ok('run: logged where', rlog.some((l) => /open on wlan0 \(Home\): ssh root@192\.168\.0\.57/.test(l)), rlog.join('\n'));
+    const relayUp = () => new Promise((r) => { const c = net.connect(w.RELAY_PORT, '127.0.0.1'); c.on('connect', () => { c.destroy(); r(true); }); c.on('error', () => r(false)); });
+    ok('run: the relay listens while on', await relayUp());
+    fs.writeFileSync(path.join(process.env.WIFI_SSH_DIR, 'request'), 'off');
+    await sleep(200);
+    s1 = st();
+    ok('run: off by the app', s1.on === false && s1.open.length === 0, JSON.stringify(s1));
+    ok('run: off: none of ours', !rc['inet mgu_uplink input'].concat(rc['ip filter input']).some((r) => /wifi-ssh/.test(r)));
+    ok('run: off: saved', JSON.parse(fs.readFileSync(process.env.WIFI_SSH_STATE, 'utf8')).on === false);
+    ok('run: off: the request taken', !fs.existsSync(path.join(process.env.WIFI_SSH_DIR, 'request')));
+    ok('run: off: no relay', !(await relayUp()));
+    const n2 = rnft.calls.length;
+    await sleep(200);
+    ok('run: off: nft left alone', rnft.calls.length === n2, rnft.calls.slice(n2).join('\n'));
+    fs.writeFileSync(path.join(process.env.WIFI_SSH_DIR, 'request'), 'on');
+    await sleep(200);
+    s1 = st();
+    ok('run: on again', s1.on === true && rc['ip filter input'][0].includes('wifi-ssh') && await relayUp(), JSON.stringify(s1));
+    sig.emit('SIGTERM');
+    await done;
+    ok('run: SIGTERM removes the rules', !rc['inet mgu_uplink input'].concat(rc['ip filter input']).some((r) => /wifi-ssh/.test(r)));
+    ok('run: SIGTERM keeps the switch', JSON.parse(fs.readFileSync(process.env.WIFI_SSH_STATE, 'utf8')).on === true);
 
     console.log(`${passed} passed, ${failed} failed`);
     process.exit(failed ? 1 : 0);

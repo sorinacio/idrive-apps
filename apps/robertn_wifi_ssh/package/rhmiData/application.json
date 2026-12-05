@@ -1,0 +1,53 @@
+{
+  "schemaVersion": "1.3.0",
+  "application": {
+    "uuid": "b2d5f328-b1ad-495f-94fe-6d862528b0ef",
+    "type": "OnlineApp",
+    "name": "robertn_wifi_ssh",
+    "vendor": "sorinacio",
+    "version": "0.1.0",
+    "defaultLanguage": "en_GB",
+    "uiDescriptions": [
+      {
+        "applicationFilePath": "./uiDescriptions/ID7/application.xml",
+        "uiDescriptionFilePath": "./uiDescriptions/ID7/uiDescription.json",
+        "hmi": [
+          "ID7"
+        ]
+      }
+    ],
+    "stringBundleUuid": "34275ad6-f1d4-4ded-8728-543f6217a6a4",
+    "resourceBundleUuid": "b0ed051c-3b01-4759-8d11-cb7d1810990b",
+    "variantGroups": [
+      {
+        "stringsPath": "./variantGroups/Common/texts",
+        "resourcesPath": "./variantGroups/Common/images",
+        "hmi": [
+          "ID7"
+        ],
+        "brands": [
+          "BMW"
+        ]
+      }
+    ],
+    "entryPoints": [
+      {
+        "name": "robertn_wifi_ssh",
+        "uuid": "88528e93-6fc8-4f99-ba53-8c68e462ed60",
+        "textId": "SID_WSSH_TITLE",
+        "icon": "robertn_wifi_ssh_icon.png",
+        "insertionStateId": 20974,
+        "insertionFocusId": 2,
+        "insertionMode": "INSERT_BELOW",
+        "insertionOrder": 0,
+        "insertionPriority": 0,
+        "previewType": "NONE",
+        "bookmarkable": true,
+        "private": null,
+        "appearance": "DEFAULT",
+        "isGroupHeader": false,
+        "insertionGroup": 0
+      }
+    ]
+  }
+}

@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "license": "GPL-3.0-or-later",
   "title": "SSH over Wi-Fi (debugging)",
-  "description": "While installed, the head unit's root SSH can be reached from the Wi-Fi network the Store's uplink joined (port 22 and 2222). For debugging only: remove it when done.",
+  "description": "While on, the head unit's root SSH can be reached from the Wi-Fi network the Store's uplink joined (port 22 and 2222). Switch it on and off and see the address in the SSH Wi-Fi app. For debugging only: remove it when done.",
   "uninstallable": true,
   "mguHmi": [
     "ID7"

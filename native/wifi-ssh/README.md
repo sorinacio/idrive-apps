@@ -7,6 +7,16 @@ a home Wi-Fi. Remove the tool from the Store when done; that closes it.
 Anyone on that network who holds the unit's root key gets in, so install it
 only on a network you trust and only for as long as you need it.
 
+## The switch
+
+The SSH Wi-Fi app (`apps/robertn_wifi_ssh`) switches it on and off and shows
+where it is open. It is on after an install until switched off; the switch
+is kept in `/var/opt/wifi-ssh/state.json` across restarts. The app writes
+`on` or `off` to `/dev/shm/wifi-ssh/request` (the folder is
+`root:tm_oap_app`, 2770); the service takes it within a second and keeps
+`/dev/shm/wifi-ssh/status.json`: `{ on, open, interface, ip, network, kind,
+ports, updated, error }`, every 3 s. Off: no rules, no relay.
+
 ## What it does
 
 `wifi-ssh.service` runs `wifi_ssh.js run` as root:
