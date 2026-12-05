@@ -217,8 +217,11 @@ var aapdConf = require('./aapd_conf.js');
 var STATE_DIR = process.env.WOC_STATE_DIR || '/var/opt/waze-on-cluster';
 /* The head unit's BMW font, copied next to the socket at each start for
  * Maps on cluster's map on the whole cluster, which draws the speed in it:
- * the app cannot read it on BMW's partition. */
-var BMW_FONT = process.env.WOC_BMW_FONT || '/mnt/dataro/dataro2/hmi/common/font/BMWTARG.ttf';
+ * the app cannot read it on BMW's partition (dataro1/dataro2: drwxrwx---
+ * sps_8000:mgu_data). The first of these that has it (':'-separated in
+ * WOC_BMW_FONT): P18_23w44 keeps it in dataro1, its dataro2 is empty. */
+var BMW_FONTS = process.env.WOC_BMW_FONT ? process.env.WOC_BMW_FONT.split(':') :
+    ['/mnt/dataro/dataro1/hmi/common/font/BMWTARG.ttf', '/mnt/dataro/dataro2/hmi/common/font/BMWTARG.ttf'];
 var AA_DPI_FILE = path.join(STATE_DIR, 'aa-density');
 var AA_CARD_FILE = path.join(STATE_DIR, 'aa-card');
 /* The map size the owner chose for Android Auto (aapd_conf.js SIZES). */
@@ -2451,25 +2454,28 @@ function aaRevert(noRestart, removal, done) {
     });
 }
 
-/* BMW_FONT copied into dir (0644, by rename) unless a copy of its size is
- * there already; logged, with the fonts in its folder when it cannot be. */
+/* The first of BMW_FONTS that can be read, copied into dir as BMWTARG.ttf
+ * (0644, by rename) unless a copy of its size is there already; logged,
+ * with each one's reason when none can be. */
 function copyBmwFont(dir) {
-    var to = path.join(dir, path.basename(BMW_FONT));
-    try {
-        var size = fs.statSync(BMW_FONT).size;
-        try { if (fs.statSync(to).size === size) return; } catch (e) {}
-        var fd = fs.openSync(to + '.tmp', 'w', 0o644);
-        try { fs.fchmodSync(fd, 0o644); fs.writeFileSync(fd, fs.readFileSync(BMW_FONT)); } finally { fs.closeSync(fd); }
-        fs.renameSync(to + '.tmp', to);
-        log('the BMW font for the map on the whole cluster: ' + BMW_FONT + ' (' + size + ' bytes) copied to ' + to);
-    } catch (e) {
-        var fonts;
+    var to = path.join(dir, 'BMWTARG.ttf');
+    var why = [];
+    for (var i = 0; i < BMW_FONTS.length; i++) {
+        var from = BMW_FONTS[i];
         try {
-            fonts = fs.readdirSync(path.dirname(BMW_FONT)).filter(function (f) { return /\.(ttf|otf|ttc)$/i.test(f); }).join(' ') || 'none';
-        } catch (e2) { fonts = e2.code || e2.message; }
-        log('the BMW font for the map on the whole cluster not copied: ' + BMW_FONT + ': ' + (e.code || e.message) + ' (fonts there: ' + fonts + ')');
-        try { fs.unlinkSync(to + '.tmp'); } catch (e3) {}
+            var size = fs.statSync(from).size;
+            try { if (fs.statSync(to).size === size) return; } catch (e) {}
+            var fd = fs.openSync(to + '.tmp', 'w', 0o644);
+            try { fs.fchmodSync(fd, 0o644); fs.writeFileSync(fd, fs.readFileSync(from)); } finally { fs.closeSync(fd); }
+            fs.renameSync(to + '.tmp', to);
+            log('the BMW font for the map on the whole cluster: ' + from + ' (' + size + ' bytes) copied to ' + to);
+            return;
+        } catch (e) {
+            why.push(from + ': ' + (e.code || e.message));
+            try { fs.unlinkSync(to + '.tmp'); } catch (e3) {}
+        }
     }
+    log('the BMW font for the map on the whole cluster not copied: ' + why.join('; '));
 }
 
 /* A file in STATE_DIR, written whole by rename. */
