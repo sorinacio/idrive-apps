@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+A host can fade the hosted picture out along the KOMBI4 cluster's dials (`mask_mode` 1 and `mask_feather`, 28 to 160 px; the hello's `host_mask`): a map hosted on the panel then covers the middle of the cluster while the dial rings and the bottom strip show through its edge. The shape is the one Hyperionism's Cockpit+ fitted on the car, with an edge that stays still on a moving map.
+
 ## 0.8.23
 
 On iDrive 7, the HUD map steps aside for all of BMW's HUD pop-ups, not only its lists: calls, apps' pop-ups such as Traffic Camera Information, and the xOffroad and M Drift widgets stay on the HUD while they show, and the map comes back 1.5 s after they go. Keep HUD map over BMW's pop-ups keeps the map shown over them, and on the standard HUD `hud_yield_slots = 0x322` in the local conf gives way to the lists alone.
