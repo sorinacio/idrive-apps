@@ -1,6 +1,6 @@
 {
   "name": "robertn_wifi_ssh",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Switches the SSH over Wi-Fi tool on and off and shows where the head unit can be reached (network, address, ports). For debugging.",
   "private": false,
   "main": "javascript/runner.js",
