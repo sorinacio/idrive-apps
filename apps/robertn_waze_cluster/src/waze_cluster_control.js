@@ -87,6 +87,7 @@ const EventEmitter = require('events');
 const fs = require('fs');
 const net = require('net');
 const { t } = require('./i18n.js');
+const { statusText } = require('./fullview.js');
 
 const RENDER_PATH = '/dev/shm/waze-on-cluster/ctl.sock';
 const PATCH_PATH = '/dev/shm/waze-on-cluster/patch.sock';
@@ -819,6 +820,15 @@ class WazeClusterControl extends EventEmitter {
         this._askedViewTimer = setTimeout(() => { this._askedView = null; this.emit('change'); }, VIEW_ASKED_MS);
         this._write([[null, { cmd: 'cluster-view', on: on ? 1 : 0 }]]);
         this.emit('change');
+    }
+    /* The line under the box while it is ticked (fullview.js statusText):
+     * where the map is, or why it is not on the whole cluster; '' while
+     * unticked. */
+    clusterViewText() {
+        if (this.clusterView() !== true) {
+            return '';
+        }
+        return statusText(this._fullView.status());
     }
 
     hudPositionText() {

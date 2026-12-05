@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+While Map on the whole cluster is ticked, a line under it says where the map is: on the whole cluster, or why it is still in BMW's window (Cluster renderer not running or too old, no speed from the car, the BMW font unreadable, or what the cluster renderer waits for).
+
 ## 0.6.22
 
 Map on the whole cluster: the phone's map covers the middle of the cluster, between and over the dials, fading out along their rings and above the bottom strip, and the speed is drawn over the left dial in the head unit's own BMW font, as the stock speedometer reads it. The map goes back to BMW's window by itself whenever the speed is not read for 2 s, the BMW font cannot be read, or the cluster renderer cannot draw it, and when the app stops. The app now starts with the head unit, so the map can show there without opening it. Needs the waze-on-cluster and the cluster-render released with it; with an earlier cluster-render the map stays in BMW's window.

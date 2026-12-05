@@ -14,7 +14,8 @@
  * speedometer reads it; back to BMW's window when no speed comes for
  * STALE_MS, when the service cannot mask or draw text, and when the BMW
  * font cannot be read; a standstill (no change to tell) kept by the polled
- * reads; off again closes the connection.
+ * reads; off again closes the connection; the line under the box for each
+ * state, the host's own state included.
  */
 const assert = require('assert');
 const fs = require('fs');
@@ -126,9 +127,21 @@ async function main() {
     ok(cr && cr.connected === 1 && cr.app === 'robertn_waze_cluster', 'on: connected to cluster-render as the app');
     eq(r.proxyFor, ['de.bmw.infotainment.vehicle.Vehicle2', '1'], 'the speed from Vehicle2');
     eq(cr.hosts.size, 0, 'not connected yet: nothing hosted');
+    eq([r.view.status().code, fv.statusText(r.view.status())], ['render', 'Waiting for Cluster renderer'], 'not connected: the line says so');
     cr.hello({});
     eq([r.view.status().why, cr.hosts.size, cr.texts_().length], ['no speed', 0, 0], 'connected, no speed: BMW\'s window, no layers made');
+    eq(fv.statusText(r.view.status()), 'No speed from the car', 'the line: no speed');
+    let changes = 0;
+    r.view.on('change', () => { changes++; });
     r.send(50);
+    ok(changes >= 1 && r.view.status().code === '', 'shown: told, with the code already cleared');
+    eq(fv.statusText(r.view.status()), 'Waiting: \u2014', 'hosted, cluster-render not heard yet');
+    cr.emit('hosting', 'map', { state: 'waiting', reason: 'panel is not on screen (off)' });
+    eq(fv.statusText(r.view.status()), 'Waiting: panel is not on screen (off)', 'a waiting host: cluster-render\'s reason');
+    cr.emit('hosting', 'hud', { state: 'live' });
+    eq(r.view.status().hosting.state, 'waiting', 'another target\'s host: not this one');
+    cr.emit('hosting', 'map', { state: 'live' });
+    eq(fv.statusText(r.view.status()), 'On the whole cluster', 'live: on the whole cluster');
     const h = cr.hosts.get('map');
     ok(h && h.into === 'panel' && h.mask_mode === 1 && h.mask_feather === 52 && h.w === 1632 && h.h === 540 &&
         h.src_w === 1088 && h.src_h === 360, 'a speed: the map hosted on the panel with the dials\' mask');
@@ -166,6 +179,7 @@ async function main() {
     cr.hello({ hostMask: false });
     eq([r.view.status().shown, cr.hosts.has('map')], [false, false], 'no host_mask: unhosted');
     ok(/cannot host/.test(r.view.status().why), 'and says why');
+    eq([r.view.status().hosting, fv.statusText(r.view.status())], [null, 'Update Cluster renderer'], 'the line: update it; the host\'s state forgotten');
     cr.hello({ hostMask: true, texts: false });
     eq(r.view.status().shown, false, 'no text layers: unhosted');
     cr.hello({ texts: true });
@@ -175,6 +189,7 @@ async function main() {
     r.state = 'cluster = 1\ncluster_view = 0\n';
     r.tick();
     eq([cr.closed, r.view.status().shown, cr.hosts.has('map')], [1, false, false], 'off: unhosted and closed');
+    eq(fv.statusText(r.view.status()), '', 'off: no line');
 
     /* ---- the settings file gone: off ---- */
     r.state = 'cluster_view = 1\n';
@@ -195,6 +210,7 @@ async function main() {
     FakeCr.last.hello({});
     r.send(30);
     eq([r.view.status().shown, r.view.status().why, FakeCr.last.hosts.size], [false, 'no BMW font', 0], 'no BMW font: BMW\'s window');
+    eq(fv.statusText(r.view.status()), "BMW font can't be read", 'the line: the font');
     ok(r.logs.some((l) => /warn: full view: the BMW font/.test(l)), 'and the log says so');
     fakeTtf.missing = false;
 

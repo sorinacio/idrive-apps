@@ -28,6 +28,7 @@
 
 const fs = require('fs');
 const EventEmitter = require('events');
+const { t } = require('./i18n.js');
 
 /* The map's part on the panel: the 1088x480 map's rows 50 to 410, at 1.5
  * times, over the panel's middle (the rect Cockpit+ fitted to the KOMBI4's
@@ -52,6 +53,14 @@ const RETRY_MS = 30000;       /* Vehicle2 asked again this often while it cannot
 const VEHICLE2 = ['de.bmw.infotainment.vehicle.Vehicle2', '1'];
 const SPEED_SCALE = 0.015625; /* km/h a step of speedVehicleCentreOfGravity */
 const SPEED_INVALID = 25601;  /* raw values from here (655.36 km/h; 65535: unknown) are no speed */
+/* Why the map is not on the whole cluster, by code: the log's words. */
+const WHY = {
+    off: 'off',
+    render: 'cluster-render not connected',
+    old: 'this cluster-render cannot host the map with a mask and text',
+    speed: 'no speed',
+    font: 'no BMW font'
+};
 
 /* The speed shown, in km/h: as the stock speedometer reads, a little over
  * the true speed (+2.5 % and 1.5 km/h, Cockpit+'s "OEM" curve), 0 under
@@ -65,6 +74,23 @@ function speedOf(v) {
     if (!v || typeof v !== 'object') return null;
     const raw = 'speedVehicleCentreOfGravity' in v ? v.speedVehicleCentreOfGravity : v.speedVehicleCentreofGravity;
     return typeof raw === 'number' && raw >= 0 && raw < SPEED_INVALID ? raw * SPEED_SCALE : null;
+}
+
+/* The line under the box while it is ticked, from status(): the map on
+ * the whole cluster, or why it is still in BMW's window; '' while it is not
+ * wanted (the map off on the cluster). A host cluster-render keeps waiting
+ * says why in its own words (PROTOCOL.md, the hosting event). */
+function statusText(s) {
+    if (!s || !s.want) return '';
+    switch (s.code) {
+    case 'render': return t('Waiting for Cluster renderer');
+    case 'old': return t('Update Cluster renderer');
+    case 'speed': return t('No speed from the car');
+    case 'font': return t("BMW font can't be read");
+    default: break;
+    }
+    if (s.hosting && s.hosting.state === 'live') return t('On the whole cluster');
+    return t('Waiting: {0}', (s.hosting && s.hosting.reason) || '\u2014');
 }
 
 /* A key = value file's whole numbers. */
@@ -136,6 +162,8 @@ class FullView extends EventEmitter {
         this.layers = null;       /* { speed, speedShadow, unit, unitShadow } once made */
         this.shown = false;       /* the layers shown and the map hosted */
         this.why = 'off';         /* why not shown, for the log */
+        this.code = 'off';        /* the same, as WHY's key; '' while shown */
+        this.hosting = null;      /* the map's host as cluster-render tells it ({ state, reason }); null: not told */
         this.timers = [];
         this.proxy = null;
         this.retryAt = 0;
@@ -162,7 +190,7 @@ class FullView extends EventEmitter {
     }
 
     status() {
-        return { want: this.want, shown: this.shown, why: this.why, kmh: this.kmh };
+        return { want: this.want, shown: this.shown, why: this.why, code: this.code, kmh: this.kmh, hosting: this.hosting };
     }
 
     _readSettings() {
@@ -242,7 +270,10 @@ class FullView extends EventEmitter {
         this.cr.on('ready', () => this._update());
         this.cr.on('disconnected', () => this._update());
         this.cr.on('hosting', (target, ev) => {
-            if (target === 'map') this.log.info(`full view: the map's host ${ev.state}${ev.reason ? ': ' + ev.reason : ''}`);
+            if (target !== 'map') return;
+            this.log.info(`full view: the map's host ${ev.state}${ev.reason ? ': ' + ev.reason : ''}`);
+            this.hosting = { state: ev.state, reason: ev.reason || '' };
+            this.emit('change');
         });
         this.cr.on('refused', (op, ref, why) => this.log.warn(`full view: cluster-render refused ${op}: ${why}`));
         this.cr.connect();
@@ -255,6 +286,7 @@ class FullView extends EventEmitter {
         this.cr = null;
         this.layers = null;
         this.shown = false;
+        this.hosting = null;
     }
 
     /* The layers, made once a connected service can draw them: the shadow
@@ -295,13 +327,14 @@ class FullView extends EventEmitter {
      * font and a fresh speed; else the layers hidden and the host ended. */
     _update() {
         const cr = this.cr;
-        let why = '';
-        if (!this.want) why = 'off';
-        else if (!cr || !cr.ready) why = 'cluster-render not connected';
-        else if (!cr.hostLayers || !cr.hostMask || !cr.texts) why = 'this cluster-render cannot host the map with a mask and text';
-        else if (this.kmh === null || this.now() - this.speedAt > STALE_MS) why = 'no speed';
-        else if (!this._makeLayers()) why = 'no BMW font';
-        const show = !why;
+        let code = '';
+        if (!this.want) code = 'off';
+        else if (!cr || !cr.ready) code = 'render';
+        else if (!cr.hostLayers || !cr.hostMask || !cr.texts) code = 'old';
+        else if (this.kmh === null || this.now() - this.speedAt > STALE_MS) code = 'speed';
+        else if (!this._makeLayers()) code = 'font';
+        const why = code ? WHY[code] : '';
+        const show = !code;
         if (show) {
             const s = String(shownKmh(this.kmh));
             this.layers.speed.set(s);
@@ -317,12 +350,15 @@ class FullView extends EventEmitter {
                 if (show) cr.host('panel', HOST);
                 else cr.unhost('map');
             }
+            this.hosting = null;   /* a new host is told again from the start */
             this.shown = show;
             this.log.info(`full view: ${show ? 'the map on the whole cluster' : 'the map in BMW\'s window (' + why + ')'}`);
         }
-        if (why !== this.why) this.emit('change');
+        const changed = why !== this.why;
         this.why = why;
+        this.code = code;
+        if (changed) this.emit('change');
     }
 }
 
-module.exports = { FullView, HOST, SPEED, UNIT, shownKmh, speedOf, readSettings, speedGlyphs, dilate, STALE_MS };
+module.exports = { FullView, HOST, SPEED, UNIT, WHY, shownKmh, speedOf, readSettings, speedGlyphs, dilate, statusText, STALE_MS };
