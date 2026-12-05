@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.6.24
+
 Map on the whole cluster reads the BMW font from the copy the waze-on-cluster released with it makes (the app cannot read it where BMW keeps it), and tries again every 10 s while it has none; the line under the box says why the font cannot be read.
 
 ## 0.6.23

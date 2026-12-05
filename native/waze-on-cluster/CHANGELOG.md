@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.14.32
+
 patchd copies the head unit's BMW font (`/mnt/dataro/dataro2/hmi/common/font/BMWTARG.ttf`) next to its socket at each start, for Maps on cluster's map on the whole cluster, which draws the speed in it but cannot read it where BMW keeps it. The journal says whether it was copied, and which fonts the folder holds when not.
 
 ## 0.14.31
