@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.6.26
+
 The on-board computer's pages have an empty one after the trip page: the BC button turns to the map alone. The page last turned to is shown again after a restart.
 
 ## 0.6.25
