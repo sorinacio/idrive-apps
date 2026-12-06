@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+The on-board computer's pages have an empty one after the trip page: the BC button turns to the map alone. The page last turned to is shown again after a restart.
+
 ## 0.6.25
 
 Map on the whole cluster draws the on-board computer's pages on the right, where the cluster takes BMW's own widget away while the map covers it: the trip's average consumption (fuel and electric), the range (electric, total, the battery's charge) and the trip (distance, driving time, average speed), from the values BMW's on-board computer has, in the head unit's language and the BMW font (in English where the font lacks the language's letters). A short press on the BC button on the turn-signal stalk turns the page; a long press (1.5 s) moves the map between the whole cluster and BMW's window, page shown or not.

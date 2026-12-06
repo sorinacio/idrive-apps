@@ -75,10 +75,13 @@ function someip() {
 const flush = () => new Promise((res) => setImmediate(res));
 const log = { lines: [], info(m) { this.lines.push('info: ' + m); }, warn(m) { this.lines.push('warn: ' + m); } };
 
+const kept = { file: null, writes: 0 };
 function widget() {
     const c = clock(), s = someip();
     const w = new bc.BcWidget({ log, someipBuilders: s, now: () => c.now, setTimeout: c.setTimeout, clearTimeout: c.clearTimeout,
-        setInterval: () => 0, clearInterval: () => {} });
+        setInterval: () => 0, clearInterval: () => {}, stateFile: '/fake/bc_widget.json',
+        readFile: () => { if (kept.file === null) throw new Error('ENOENT'); return kept.file; },
+        writeFile: (f, s2) => { kept.writes++; kept.file = s2; } });
     const ev = [];
     w.on('click', () => ev.push('click'));
     w.on('long', () => ev.push('long'));
@@ -188,8 +191,15 @@ async function main() {
     eq(r.ev, [], 'the high-beam assistant\'s button with it: cancelled');
 
     /* ---- turning the pages ---- */
-    eq([r.w.pageName(), (r.w.next(), r.w.pageName()), (r.w.next(), r.w.pageName()), (r.w.next(), r.w.pageName())],
-        ['consumption', 'range', 'trip', 'consumption'], 'the pages in turn, round');
+    eq([r.w.pageName(), (r.w.next(), r.w.pageName()), (r.w.next(), r.w.pageName()), (r.w.next(), r.w.pageName()),
+        (r.w.next(), r.w.pageName())], ['consumption', 'range', 'trip', 'off', 'consumption'], 'the pages in turn, the empty one, round');
+    eq(bc.pageOf('off', data), { title: '', rows: [] }, 'off: nothing');
+    r.w.next(); r.w.next(); r.w.next();
+    eq([JSON.parse(kept.file).page, widget().w.pageName()], ['off', 'off'], 'the page kept: off again after a restart');
+    kept.file = '{"page":"nonsense"}';
+    eq(widget().w.pageName(), 'consumption', 'a page it does not know: the first');
+    kept.file = null;
+    eq(bc.STATE_FILE.indexOf('/var/opt/public/oap/oap_'), 0, 'kept in the data folder of the app');
 
     /* ---- in the full view ---- */
     class FakeCr extends EventEmitter {
@@ -255,6 +265,10 @@ async function main() {
     eq(at(W.x, W.title).text, 'Range', 'BC pressed while the pages are hidden: no page turned');
     v.speedSubs.forEach((cb) => cb({ speedVehicleCentreOfGravity: 3200 }));
     eq(texts().filter((l) => l.visible).length, 18, 'a speed again: all shown again');
+    r.w.next(); r.w.next();
+    eq([r.w.pageName(), at(W.x, W.title).text, at(W.x, W.label).text, at(W.x, W.value + 2 * W.row).text], ['off', '', '', ''],
+        'the empty page: every line blank, the map alone');
+    r.w.next(); r.w.next();
     v.state = 'cluster = 1\ncluster_view = 0\n';
     view._readSettings();
     eq([view.status().shown, cr.ready], [false, false], 'the full view off: the connection closed (cluster-render drops its layers)');

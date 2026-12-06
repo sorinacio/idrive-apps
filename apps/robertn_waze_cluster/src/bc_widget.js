@@ -12,6 +12,10 @@
  *   consumption   the trip's average: fuel (l/100 km) and electric (kWh/100 km)
  *   range         electric, total, the battery's charge
  *   trip          distance, driving time, average speed
+ *   off           nothing: the map alone
+ *
+ * The page last turned to is kept in the app's data folder (STATE_FILE) and
+ * shown again after a restart.
  *
  * The BC button (de.bmw.body.Light, IndicatorSteeringColumn and
  * IndicatorSteeringColumnComplete, bit 0x40 of operationColumnStalks: the
@@ -30,6 +34,7 @@
  */
 'use strict';
 
+const fs = require('fs');
 const EventEmitter = require('events');
 const i18n = require('./i18n.js');
 const { t } = i18n;
@@ -46,7 +51,10 @@ const CLICK_MAX_MS = 1200;    /* a press released by then turns the page */
 const LONG_MS = 1500;         /* held this long: the map's size flips, once a press */
 const READ_MS = 10000;        /* the values read again this often (changes are told as they come) */
 const RETRY_MS = 30000;       /* an interface asked for again this often while it cannot be had */
-const PAGES = ['consumption', 'range', 'trip'];
+const PAGES = ['consumption', 'range', 'trip', 'off'];
+/* the app's own data folder (/var/opt/public/oap/oap_<uid>/data, as the
+ * head unit gives every app one); the page kept there */
+const STATE_FILE = `/var/opt/public/oap/oap_${typeof process.getuid === 'function' ? process.getuid() : 'x'}/data/bc_widget.json`;
 const DASH = '--';
 /* languages writing a decimal comma */
 const COMMA = ['ro', 'de', 'fr', 'fr-CA', 'it', 'es', 'pt', 'pt-BR', 'nl', 'pl', 'cs', 'sk', 'sl', 'sv', 'nb', 'da', 'fi', 'hu',
@@ -85,9 +93,10 @@ function fuelText(l100, unit) {
 }
 
 /* A page from the values held: { title, rows: [[label, value], ...] }, its
- * words through tr (t by default). */
+ * words through tr (t by default); off: none. */
 function pageOf(name, d, tr) {
     const t = tr || i18n.t;
+    if (name === 'off') return { title: '', rows: [] };
     const avg = d.statusBordcomputerAverage || {};
     const elec = d.statusBordcomputerElectricData || {};
     const travel = d.statusBordcomputerTravelData || {};
@@ -129,8 +138,8 @@ function allTexts(tr) {
 }
 
 class BcWidget extends EventEmitter {
-    /* opts: log, someipBuilders; for tests: now, setTimeout/clearTimeout,
-     * setInterval/clearInterval. */
+    /* opts: log, someipBuilders; for tests: stateFile, readFile, writeFile,
+     * now, setTimeout/clearTimeout, setInterval/clearInterval. */
     constructor(opts) {
         super();
         this.log = opts.log;
@@ -140,7 +149,14 @@ class BcWidget extends EventEmitter {
         this.clearTimeout = opts.clearTimeout || clearTimeout;
         this.setInterval = opts.setInterval || setInterval;
         this.clearInterval = opts.clearInterval || clearInterval;
+        this.stateFile = opts.stateFile || STATE_FILE;
+        this.readFile = opts.readFile || ((f) => fs.readFileSync(f, 'utf8'));
+        this.writeFile = opts.writeFile || ((f, s) => { fs.writeFileSync(f + '.tmp', s); fs.renameSync(f + '.tmp', f); });
         this.index = 0;
+        try {
+            const i = PAGES.indexOf(JSON.parse(this.readFile(this.stateFile)).page);
+            if (i >= 0) this.index = i;
+        } catch (e) { /* none kept yet: the first page */ }
         this.english = false;     /* the pages' words in English (fullview.js: the font lacks the language's letters) */
         this.data = {};
         this.stalk = {};          /* per field: { down } once its baseline came */
@@ -178,6 +194,12 @@ class BcWidget extends EventEmitter {
     next() {
         this.index = (this.index + 1) % PAGES.length;
         this.log.info(`bc widget: page ${PAGES[this.index]}`);
+        try {
+            this.writeFile(this.stateFile, JSON.stringify({ page: PAGES[this.index] }) + '\n');
+        } catch (e) {
+            if (!this.writeFailed) this.log.warn(`bc widget: the page not kept: ${e.message}`);
+            this.writeFailed = true;
+        }
         this.emit('change');
     }
 
@@ -273,5 +295,5 @@ class BcWidget extends EventEmitter {
     }
 }
 
-module.exports = { BcWidget, pageOf, allTexts, consumptionUnit, fuelText, PAGES, LIGHT, KOMBI, EFFICIENCY, BC_BIT,
+module.exports = { BcWidget, pageOf, allTexts, consumptionUnit, fuelText, PAGES, STATE_FILE, LIGHT, KOMBI, EFFICIENCY, BC_BIT,
     CLICK_MAX_MS, LONG_MS, DASH };
