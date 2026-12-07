@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Track the updated Coding test (BDC) tool.
+
 ## 0.1.1
 
 - Require the Coding test (BDC) tool at its latest version, so the app always installs the newest tool.

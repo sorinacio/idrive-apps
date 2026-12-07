@@ -24,15 +24,16 @@
  *
  * What it sends:
  *   read     22 30 70
- *   probe    10 03, 27 <level> (request the coding security-access seed and
- *            show it), 10 01 -- a read only; no key is sent
- *   write5   22 30 70; when the block is the one this was made for (its
- *            byte 14 holding 1 in the mask), 10 03, 27 <level> (request the
- *            seed), then computeKey -- a stub that is NOT implemented and
- *            throws, so 2E 30 70 is never reached and nothing is coded; 10 01
+ *   probe    10 03, 27 <level> (request the coding security-access seed),
+ *            10 01 -- read only; documents that the module answers 7F 27 11
+ *   write5   22 30 70; when the block is the one this was made for (its byte
+ *            14 holding 1 in the mask), 10 03, then the real coding write
+ *            2E 30 70 <block, byte 14 with 2 in the mask> WITHOUT any access
+ *            key -- the module refuses it (7F 2E 33, authorization required);
+ *            22 30 70 to show nothing changed; 10 01
  *   write3   the same back to 1, when byte 14 holds another value
- * It never sends a routine (31) or a reset (11), and computeKey holds no
- * algorithm and no key, so it cannot complete a coding write.
+ * It sends no access key and no routine (31) or reset (11): it attempts the
+ * coding and records the refusal; it cannot actually change the coding.
  *
  * Node 8 on the unit. No dependencies.
  */
@@ -161,9 +162,8 @@ function act(action, s, say) {
         var nb = Buffer.from(block);
         nb[BYTE] = (nb[BYTE] & ~MASK) | to;
         return step(0x10, [0x03], 'extended session')
-            .then(unlock)
             .then(function () {
-                return step(0x2e, DID.concat(Array.prototype.slice.call(nb)), 'write: byte 14 = ' + hex([nb[BYTE]]) + ', ' + (to === 2 ? '5' : '3') + ' flashes');
+                return step(0x2e, DID.concat(Array.prototype.slice.call(nb)), 'write 2E 30 70: byte 14 = ' + hex([nb[BYTE]]) + ', ' + (to === 2 ? '5' : '3') + ' flashes, no access key');
             })
             .then(read)
             .then(function () { return step(0x10, [0x01], 'default session'); }, function (err) {
