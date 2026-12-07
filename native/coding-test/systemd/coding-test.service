@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Unit]
+Description=coding-test: one coding attempt on the BDC for the Coding test app, without security access
+RequiresMountsFor=/var/opt
+After=local-fs.target
+
+[Service]
+# Root: it runs IterioDev's hmictl, which reaches the head unit's diagnostic
+# gateway. It sends only what coding_test.js lists: reads of datagroup 3070,
+# the extended and default sessions, and one write of that datagroup, never
+# a security access, a routine or a reset.
+ExecStart=/usr/bin/node /var/opt/coding-test/current/coding_test.js run
+Restart=always
+RestartSec=5
+Nice=10
+MemoryLimit=64M
+TasksMax=16
+LimitCORE=1
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

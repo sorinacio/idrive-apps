@@ -1,0 +1,39 @@
+{
+  "id": "coding-test",
+  "kind": "tool",
+  "version": "0.1.0",
+  "license": "GPL-3.0-or-later",
+  "title": "Coding test (BDC)",
+  "description": "Runs one coding attempt on the BDC for the Coding test app, without any security access, and shows every request and answer: the comfort turn signal's flashes, 3 or 5. Needs IterioDev's comfort tool for the diagnostic link.",
+  "uninstallable": true,
+  "mguHmi": [
+    "ID7"
+  ],
+  "files": [
+    {
+      "path": "coding_test.js",
+      "from": "coding_test.js",
+      "mode": "0644"
+    },
+    {
+      "path": "LICENSE",
+      "from": "LICENSE",
+      "mode": "0644"
+    }
+  ],
+  "units": [
+    {
+      "name": "coding-test.service",
+      "from": "systemd/coding-test.service"
+    }
+  ],
+  "enable": [
+    {
+      "unit": "coding-test.service",
+      "target": "multi-user.target"
+    }
+  ],
+  "restart": [
+    "coding-test.service"
+  ]
+}
