@@ -1,6 +1,6 @@
 {
   "name": "robertn_coding_test",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "One coding attempt on the BDC, shown step by step: the comfort turn signal's flashes, 3 or 5, written without any security access, so the BDC's answer (a refusal on cars that ask for one) is on the screen.",
   "private": false,
   "main": "javascript/runner.js",

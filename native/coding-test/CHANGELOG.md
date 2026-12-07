@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.2
+
 - The write test now attempts the coding directly (2E 30 70) with no access key, so the log shows the module's refusal (7F 2E 33, authorization required) and a read-back proving nothing changed -- the clearest evidence that coding needs authorization. The 27 seed request is no longer run before the write; it stays as the read-only `probe`.
 
 ## 0.1.1

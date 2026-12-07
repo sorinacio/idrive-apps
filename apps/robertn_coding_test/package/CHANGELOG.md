@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.2
+
 - Track the updated Coding test (BDC) tool.
 
 ## 0.1.1
