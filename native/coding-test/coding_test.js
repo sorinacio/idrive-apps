@@ -38,6 +38,7 @@ var path = require('path');
 var BDC = 0x40;
 var DID = [0x30, 0x70];
 var BYTE = 14, MASK = 0x03;
+var SEC_LEVEL = Number(process.env.CT_SEC_LEVEL) || 0x01;
 var HMICTL = process.env.CT_HMICTL || '/var/opt/iteriodev-comfort/current/hmictl';
 var DIR = process.env.CT_DIR || '/dev/shm/coding-test';
 var LOG_DIR = process.env.CT_LOG_DIR || '/var/opt/coding-test/log';
@@ -45,14 +46,21 @@ var GROUP = process.env.CT_GROUP === undefined ? 'tm_oap_app' : process.env.CT_G
 var REPLY_MS = Number(process.env.CT_REPLY_MS) || 6000;
 var POLL_MS = Number(process.env.CT_POLL_MS) || 500;
 
-var NRC = { 0x10: 'general reject', 0x11: 'service not supported', 0x12: 'sub-function not supported', 0x13: 'bad length',
+var NRC = {
+    0x10: 'general reject', 0x11: 'service not supported', 0x12: 'sub-function not supported', 0x13: 'bad length',
     0x22: 'conditions not correct', 0x24: 'request sequence error', 0x31: 'request out of range',
-    0x33: 'security access denied', 0x35: 'invalid key', 0x72: 'programming failure',
-    0x7e: 'sub-function not supported in this session', 0x7f: 'service not supported in this session', 0x78: 'response pending' };
-var SERVICE = { 0x10: 'session', 0x22: 'read', 0x2e: 'write' };
+    0x33: 'security access denied', 0x35: 'invalid key', 0x36: 'exceeded number of attempts',
+    0x37: 'required time delay not expired', 0x72: 'programming failure',
+    0x7e: 'sub-function not supported in this session', 0x7f: 'service not supported in this session', 0x78: 'response pending'
+};
+var SERVICE = { 0x10: 'session', 0x22: 'read', 0x27: 'security access', 0x2e: 'write', 0x31: 'routine', 0x11: 'reset' };
 
 function hex(b) {
     return Array.prototype.map.call(b, function (x) { return ('0' + x.toString(16).toUpperCase()).slice(-2); }).join(' ');
+}
+
+function computeKey(seed) {
+    throw new Error('Seed-to-key algorithm not implemented for ' + seed.length + '-byte seed');
 }
 
 /* The hmictl line of a request to the BDC: service, then the bytes after it. */
@@ -129,13 +137,45 @@ function act(action, s, say) {
         });
     }
     function value(b) { return b ? (b[BYTE] & MASK) : null; }
+    function unlock() {
+        return step(0x27, [SEC_LEVEL], 'request coding seed').then(function (u) {
+            if (!u || u[0] !== 0x67 || u[1] !== SEC_LEVEL) {
+                throw new Error('seed request rejected');
+            }
+            var seed = u.slice(2);
+            say('seed (' + seed.length + ' bytes): ' + hex(seed));
+            var key = computeKey(seed);
+            return step(0x27, [SEC_LEVEL + 1].concat(Array.prototype.slice.call(key)), 'send coding key');
+        }).then(function (u) {
+            if (!u || u[0] !== 0x67 || u[1] !== (SEC_LEVEL + 1)) {
+                throw new Error('security unlock failed');
+            }
+        });
+    }
     function write(to) {
         var nb = Buffer.from(block);
         nb[BYTE] = (nb[BYTE] & ~MASK) | to;
         return step(0x10, [0x03], 'extended session')
-            .then(function () { return step(0x2e, DID.concat(Array.prototype.slice.call(nb)), 'write: byte 14 = ' + hex([nb[BYTE]]) + ', ' + (to === 2 ? '5' : '3') + ' flashes, no security access'); })
+            .then(unlock)
+            .then(function () {
+                return step(0x2e, DID.concat(Array.prototype.slice.call(nb)), 'write: byte 14 = ' + hex([nb[BYTE]]) + ', ' + (to === 2 ? '5' : '3') + ' flashes');
+            })
             .then(read)
-            .then(function () { return step(0x10, [0x01], 'default session'); });
+            .then(function () { return step(0x10, [0x01], 'default session'); }, function (err) {
+                return step(0x10, [0x01], 'default session').then(function () { throw err; });
+            });
+    }
+    if (action === 'probe') {
+        return step(0x10, [0x03], 'extended session')
+            .then(function () { return step(0x27, [SEC_LEVEL], 'probe coding seed'); })
+            .then(function (u) {
+                if (u && u[0] === 0x67 && u[1] === SEC_LEVEL) {
+                    var seed = u.slice(2);
+                    say('seed length = ' + seed.length + ' bytes, payload = ' + hex(seed));
+                }
+            })
+            .then(function () { return step(0x10, [0x01], 'default session'); })
+            .then(function () { return { block: null, value: null }; });
     }
     return read().then(function (b) {
         if (!b) { say('the block could not be read: nothing sent'); return; }
@@ -171,7 +211,7 @@ function prepareDir() {
     } catch (e) {
         fs.chmodSync(DIR, parseInt('777', 8));
     }
-    try { fs.mkdirSync(LOG_DIR, { recursive: true }); } catch (e) { /* Node 8: one level */ try { fs.mkdirSync(path.dirname(LOG_DIR)); fs.mkdirSync(LOG_DIR); } catch (e2) {} }
+    try { fs.mkdirSync(LOG_DIR, { recursive: true }); } catch (e) { try { fs.mkdirSync(path.dirname(LOG_DIR)); fs.mkdirSync(LOG_DIR); } catch (e2) {} }
 }
 
 function run(spawn, log) {
@@ -188,7 +228,7 @@ function run(spawn, log) {
         var file = path.join(DIR, 'request'), action;
         try { action = fs.readFileSync(file, 'utf8').trim(); } catch (e) { return; }
         try { fs.unlinkSync(file); } catch (e) {}
-        if (['read', 'write5', 'write3'].indexOf(action) < 0) return;
+        if (['read', 'probe', 'write5', 'write3'].indexOf(action) < 0) return;
         state.busy = true; state.action = action; state.lines = [];
         var started = new Date().toISOString().replace(/[:.]/g, '').slice(0, 15) + 'Z';
         status();
@@ -212,4 +252,4 @@ if (require.main === module) {
     process.on('SIGTERM', function () { r.stop(); process.exit(0); });
 }
 
-module.exports = { request: request, reply: reply, explain: explain, act: act, session: session, run: run, BYTE: BYTE, MASK: MASK };
+module.exports = { request: request, reply: reply, explain: explain, act: act, session: session, run: run, computeKey: computeKey, BYTE: BYTE, MASK: MASK };
