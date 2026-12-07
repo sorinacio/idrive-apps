@@ -85,9 +85,12 @@ function assetSha256(tag) {
 }
 
 /* Publishing to GitHub runs in GitHub Actions (.github/workflows/release.yml),
- * and goes only to a repository of the visibility asked for. */
+ * and goes only to a repository of the visibility asked for. This fork also
+ * publishes from a maintainer's machine when MGU_PUBLISH_LOCAL=1 says so (its
+ * Actions were paused by GitHub for usage): the same build, checks and
+ * catalog, run by hand. */
 function githubPreflight(dryRun) {
-    if (!dryRun && process.env.GITHUB_ACTIONS !== 'true') {
+    if (!dryRun && process.env.GITHUB_ACTIONS !== 'true' && process.env.MGU_PUBLISH_LOCAL !== '1') {
         throw new Error('publishing runs in GitHub Actions: run the Release workflow (release/README.md)');
     }
     assertVisibility();
