@@ -22,12 +22,17 @@
  * f2 <unit> <service> 00 <len u16> <len u32> <data> 00; a reply: event
  * 0x8001, the unit at [6], the UDS answer from [9].
  *
- * What it sends, and nothing else (no 0x27, no routines, no reset):
+ * What it sends:
  *   read     22 30 70
+ *   probe    10 03, 27 <level> (request the coding security-access seed and
+ *            show it), 10 01 -- a read only; no key is sent
  *   write5   22 30 70; when the block is the one this was made for (its
- *            byte 14 holding 1 in the mask), 10 03, 2E 30 70 <the block,
- *            byte 14 with 2 in the mask>, 22 30 70, 10 01
+ *            byte 14 holding 1 in the mask), 10 03, 27 <level> (request the
+ *            seed), then computeKey -- a stub that is NOT implemented and
+ *            throws, so 2E 30 70 is never reached and nothing is coded; 10 01
  *   write3   the same back to 1, when byte 14 holds another value
+ * It never sends a routine (31) or a reset (11), and computeKey holds no
+ * algorithm and no key, so it cannot complete a coding write.
  *
  * Node 8 on the unit. No dependencies.
  */
