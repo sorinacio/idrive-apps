@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.1
+
 - Before a coding write, request the BDC's security-access seed (27 01) and show it; the seed-to-key step (computeKey) is a stub that is NOT implemented, so the write stops there and nothing is coded. Add a read-only `probe` action that requests the seed and shows its length.
 
 ## 0.1.0
