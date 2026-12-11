@@ -1542,7 +1542,8 @@ original is unknown. The edit:
 
 The decoder crops the picture to the UI (`src_crop = 1280x720:0,0,1280,564`
 in `waze-on-cluster.conf`, which applies to a 1280x720 sequence only; CarPlay's
-1088x480 is used whole) and scales it 0.85x into the 1088x480 map area. The
+1088x480 is used whole; patchd's map size file, below, gives the same crop
+by default) and scales it 0.85x into the 1088x480 map area. The
 `10.25` entry and `MID_1080P` are left stock.
 
 **Turn card hidden** (`/var/opt/waze-on-cluster/aa-card`). This aapd has no
@@ -1562,6 +1563,21 @@ removes the file. A render
 that restarts before that start (an update of the tool, a crash) reads the
 new crop early, while the phone still draws the old geometry: the map is
 cropped wrongly until the head-unit start.
+
+**The crop from the map size file.** While patchd's map size file is there
+(`/run/woc-preload/map-size`, "Map size at runtime"; the render's
+`map_size_file`), the render takes Android Auto's crop from it instead of
+`src_crop`: its `aa_crop` line, for a picture of its `aa_stream` size,
+read again at each SPS, so a file written during a stream is taken at the
+next one, never between two pictures of one. With no app asking, the file
+holds the crops above for the density and turn card aapd runs with (those
+it started with while a change waits for the head-unit start), so a render
+that restarts takes the crop of the geometry the phone draws. A file that
+is not whole (cut short, another version, a line missing or out of range,
+a crop outside its stream) is not read: each stream then takes `src_crop`
+as the render read it at its start, the conf's or `aa-crop.env`'s, as
+without the file. The status line names the stream's size, its crop and
+the file's seq and owner (README.md "Map size and upload").
 
 ### Backups and undo
 

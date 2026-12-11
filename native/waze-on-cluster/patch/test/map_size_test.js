@@ -6,12 +6,15 @@
  * Android Auto: aapd_conf.js's stream, UI, safe area and crop at every
  * density and turn-card setting), requests are checked, the newest live
  * one is in effect and the one under it comes back, and the file holds
- * the numbers aapd's ConfigCollector would compute from that aapd.conf.
+ * the numbers aapd's ConfigCollector would compute from that aapd.conf;
+ * the files the render's tests read are the ones it writes.
  *
  *   node map_size_test.js
  */
 'use strict';
 
+var fs = require('fs');
+var path = require('path');
 var ms = require('../map_size.js');
 var aapdConf = require('../aapd_conf.js');
 var safeArea = require('../safe_area.js');
@@ -98,6 +101,16 @@ ok('the last goes: default', r.release(B).owner === 'b' && r.current() === null)
     ok('file default crop', lines.indexOf('aa_crop 1280 720 0 0 1280 564') >= 0, text);
     ok('file every number whole', lines.every(function (l) { return /^(owner \S+|[a-z_]+( \d+)+)$/.test(l); }), text);
 })();
+
+/* The files the render's tests read (test/map_size_file_test.cpp,
+ * test/video_producer_test.cpp) are fileText's. */
+[['map-size-default.txt', null, 7, 180, 'shown'],
+ ['map-size-1000x480-hidden.txt', { w: 1000, h: 480, safe: null, owner: 'nav.app' }, 8, 300, 'hidden'],
+ ['map-size-1632x720.txt', { w: 1632, h: 720, safe: null, owner: 'robertn_fullview' }, 12, 180, 'shown']].forEach(function (c) {
+    var file = path.join(__dirname, '..', '..', 'test', 'data', c[0]);
+    ok('the render\'s test/data/' + c[0] + ' is fileText\'s',
+       fs.readFileSync(file, 'utf8') === ms.fileText(c[1], c[2], { mapAlone: true, dpi: c[3], card: c[4] }));
+});
 
 process.stdout.write(fails ? fails + ' failed\n' : 'all passed\n');
 process.exit(fails ? 1 : 0);
