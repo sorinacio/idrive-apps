@@ -127,7 +127,11 @@ function androidAuto(req, dpi, card) {
     var k = ui.w / w;
     var s = req && req.safe ? req.safe : null;
     if (!s) { var d = safeArea.defaultSafe(w, h, AA_SAFE_MAP_ALONE); s = { w: d.safew, h: d.safeh, x: d.safex, y: d.safey }; }
-    var safe = { x: Math.floor(s.x * k), y: Math.floor(s.y * k), w: Math.floor(s.w * k), h: Math.floor(s.h * k) };
+    /* Scaled down, and kept inside the UI, whose rows are rounded down to
+     * even (a full-map safe area would otherwise end a row below it). */
+    var safe = { x: Math.floor(s.x * k), y: Math.floor(s.y * k) };
+    safe.w = Math.min(Math.floor(s.w * k), ui.w - safe.x);
+    safe.h = Math.min(Math.floor(s.h * k), ui.h - safe.y);
     var below = st.h - ui.h;
     if (card !== 'hidden') return { codec: st, ui: ui, safe: safe, crop: cropText(st, ui) };
     /* Hidden: the UI is the whole stream and the safe area runs from its

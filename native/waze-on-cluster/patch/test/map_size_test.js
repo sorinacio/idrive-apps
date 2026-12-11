@@ -88,6 +88,18 @@ ok('the last goes: default', r.release(B).owner === 'b' && r.current() === null)
     eq('600x400: 800x480 stream, as tall as it', [t.codec.res, t.ui], [1, { x: 0, y: 0, w: 720, h: 480 }]);
     var hid = ms.androidAuto({ w: 1632, h: 720, safe: null, owner: 'x' }, 300, 'hidden');
     ok('hidden: whole stream, crop under the card', hid.ui.h === 1080 && /^1920x1080:\d+,234,/.test(hid.crop), hid.crop);
+    /* A full-map safe area at a size whose UI rows round down: inside the
+     * UI, so no inset is negative. */
+    var full = ms.androidAuto({ w: 1632, h: 720, safe: { w: 1632, h: 720, x: 0, y: 0 }, owner: 'x' }, 180, 'shown');
+    eq('safe full at 1632x720: no inset', ms.aaPool(full, 180).insets, [0, 0, 0, 0]);
+    var sizes = [[16, 16], [600, 400], [1000, 480], [1088, 480], [1280, 720], [1632, 720], [1920, 720], [1920, 1080], [640, 1080]];
+    var bad = sizes.filter(function (s) {
+        return ['shown', 'hidden'].some(function (card) {
+            var g = ms.androidAuto({ w: s[0], h: s[1], safe: { w: s[0], h: s[1], x: 0, y: 0 }, owner: 'x' }, 180, card), p = ms.aaPool(g, 180);
+            return p.insets.concat(p.margins).some(function (n) { return n < 0; });
+        });
+    });
+    ok('no negative inset or margin with a full-map safe area at any size', bad.length === 0, JSON.stringify(bad));
 })();
 
 /* The file: whole, the default's numbers, the seq twice. */
