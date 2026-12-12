@@ -4,7 +4,8 @@
  * (patch/map_size.js fileText, PATCH.md "Map size at runtime"), and the
  * crop each sequence takes from it.
  *
- * The file (map_size_file, /run/woc-preload/map-size) is one "key value..."
+ * The file (map_size_file, /run/woc-preload/aapd.session: patchd's
+ * /run/woc-preload/map-size as Android Auto's session took it) is one "key value..."
  * line each: "wocsize 1", "seq N", "owner X" ("-": no app asked), "size W
  * H" (the map's size on the panel: CarPlay's stream), CarPlay's "cp_*"
  * lines, Android Auto's "aa_*" lines among them "aa_stream W H" (its

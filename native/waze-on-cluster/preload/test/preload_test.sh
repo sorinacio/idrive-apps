@@ -212,11 +212,162 @@ out=$(grun "$W/ps" cinemo "$SOMEIP")
 out=$(WOC_GUIDANCE_SOCKET=$SOCK WOC_GUIDANCE_HOOK=someip LD_PRELOAD=$LIB "$SOMEIP" 2>&1)
 [ "$(echo "$out" | grep -c '^someip')" -eq 0 ] && [ "$(echo "$out" | grep -c '^sent')" -eq 4 ] && ok "aapd: no plan, nothing passed on" || bad "someip unarmed: '$out'"
 
+# Android Auto's cluster geometry: the hook against the stand-in of Cinemo's
+# Android Auto library and its metapool (cinemo_aa.c), driven by aasize.c
+# as aapd and the library's session thread would; only in the plan's
+# program, only with its aa-size line.
+AAS=$D/aasize
+buildid() { readelf -n "$1" | sed -n 's/.*Build ID: *\([0-9a-f]*\).*/\1/p'; }
+aalib=$(buildid "$D/libcinemo-aa.so")
+mkdir -p "$W/aa"
+MS=$W/aa/map-size
+aaline() { echo "aa-size $MS ${1:-$aalib} 5 15 88 310 3d0 1 4 ${2:-1}"; }
+aplan() {   # aplan <file> [line...]: a plan for aasize, its ELF header unchanged
+    f=$1; shift
+    { echo "wocplan 1"; echo "build-id $(buildid "$AAS")"; echo "edit header 0 7f454c46 7f454c46"
+      for l in "$@"; do echo "$l"; done; echo "end 1"; } > "$f"
+}
+SES=$W/aa/session
+arun() {   # arun <plan> <step>...: aasize's output; its stderr in $W/err, the session file $SES (made empty, as arming does)
+    p=$1; shift
+    : > "$W/result"; : > "$SES"
+    WOC_PATCH_PLAN=$p WOC_PATCH_RESULT=$W/result WOC_AA_SESSION=$SES LD_PRELOAD=$LIB "$AAS" "$MS" "$@" 2> "$W/err"
+}
+msize() {   # msize <file> <seq> <res> <stream> <dpi> <margins> <wmhm> <insets> [<end>]: a map-size file
+    printf 'wocsize 1\nseq %s\nowner test\nsize 1088 480\ncp_mm 138 61\ncp_safe 8 368 534 72\naa_res %s\naa_stream %s\naa_dpi %s %s\naa_margins %s\naa_wmhm %s\naa_insets %s\naa_crop 1280 720 0 0 1280 564\nend %s\n' \
+        "$2" "$3" "$4" "$5" "$5" "$6" "$7" "$8" "${9:-$2}" > "$1"
+}
+wide() { msize "$1" "${2:-1}" 3 "1920 1080" 180 "0 0 0 360" "0 360" "505 108 526 60" "${3:-}"; }   # 1600x600
+apd() { msize "$1" "${2:-5}" 2 "1280 720" 180 "0 0 0 156" "0 156" "336 84 352 48"; }               # 1088x480, aapd's own
+APD="cluster 2 180 180 0 0 0 156 0 156 336 84 352 48 336 84 352 48"
+WIDE="cluster 3 180 180 0 0 0 360 0 360 505 108 526 60 505 108 526 60"
+aplan "$W/pa" "$(aaline)"
+wide "$MS"
+out=$(arun "$W/pa" setup print other print session print)
+[ "$out" = "create 0 hooked
+setup 0 pool hooked
+$APD
+main 0 3 160
+other 1 1 1
+$APD
+main 0 3 160
+session 1 1
+$WIDE
+main 0 3 160" ] && ok "Android Auto: the cluster's keys are the file's after the connection's read of its resolution, and only then; the main display's stay" \
+    || bad "aa refresh: '$out' $(cat "$W/err")"
+grep -q 'map size: on: ' "$W/err" && grep -q "map size: this connection's cluster display: 1920x1080 stream, 180/180 dpi" "$W/err" \
+    && ok "Android Auto: stderr says the hook is on and what the connection took" || bad "aa stderr: $(cat "$W/err")"
+cmp -s "$SES" "$MS" && ok "Android Auto: the session file holds the map-size file the connection took, as it read" || bad "aa session: '$(cat "$SES")'"
+out=$(arun "$W/pa" setup other)
+[ ! -s "$SES" ] && ok "Android Auto: no connection's read, the session file untouched" || bad "aa session before a connection: '$(cat "$SES")'"
+apd "$MS"
+out=$(arun "$W/pa" setup session print)
+[ "$(echo "$out" | sed -n 4p)" = "$APD" ] && ! grep -q "this connection's cluster display" "$W/err" && cmp -s "$SES" "$MS" \
+    && ok "Android Auto: a file with the geometry the display has changes nothing, says nothing; the session file names it" || bad "aa same: '$out' $(cat "$W/err" "$SES")"
+wide "$MS"; wide "$W/aa/took"; wide "$W/aa/bad"; sed -i 's/^aa_res 3$/aa_res 4/' "$W/aa/bad"
+out=$(arun "$W/pa" setup session put "$W/aa/bad" session print)
+[ "$(echo "$out" | sed -n 5p)" = "$WIDE" ] && cmp -s "$SES" "$W/aa/took" \
+    && ok "Android Auto: a bad file at the next connection: the display keeps the last file's geometry, the session file names that file" || bad "aa kept: '$out' $(cat "$SES")"
+wide "$MS"; rm -f "$SES"
+out=$(WOC_PATCH_PLAN=$W/pa WOC_PATCH_RESULT=$W/result WOC_AA_SESSION=$SES LD_PRELOAD=$LIB "$AAS" "$MS" setup session session print 2> "$W/err")
+[ "$(echo "$out" | sed -n 5p)" = "$WIDE" ] && [ ! -e "$SES" ] && [ "$(grep -c "$SES cannot be written" "$W/err")" -eq 1 ] \
+    && ok "Android Auto: no session file: none made, said once, the display still the file's" || bad "aa no session file: '$out' $(cat "$W/err")"
+out=$(WOC_PATCH_PLAN=$W/pa WOC_PATCH_RESULT=$W/result LD_PRELOAD=$LIB "$AAS" "$MS" setup session print 2> "$W/err")
+[ "$(echo "$out" | sed -n 4p)" = "$WIDE" ] && grep -q 'the session.s in no file' "$W/err" && ok "Android Auto: no WOC_AA_SESSION: the display still the file's" || bad "aa no env: '$out' $(cat "$W/err")"
+
+# A file that is not whole and consistent: the values stay aapd's, said once.
+badfile() {   # badfile <name> <command making $MS>
+    n=$1; shift
+    rm -f "$MS"
+    "$@"
+    out=$(arun "$W/pa" setup session session print | sed -n 5p)
+    [ "$out" = "$APD" ] && [ "$(grep -c 'the cluster display keeps the geometry it has' "$W/err")" -eq 1 ] && [ -e "$SES" ] && [ ! -s "$SES" ] \
+        && ok "Android Auto: $n: the cluster's keys stay aapd's, said once; the session file empty" || bad "aa $n: '$out' $(cat "$W/err" "$SES")"
+}
+cut_short() { wide "$MS"; head -c -6 "$MS" > "$MS.x"; mv "$MS.x" "$MS"; }
+sed_wide() { wide "$MS"; sed -i "$1" "$MS"; }
+badfile "no file" true
+badfile "a file cut short" cut_short
+badfile "an end that is not its seq" wide "$MS" 1 2
+badfile "version 2" sed_wide 's/^wocsize 1$/wocsize 2/'
+badfile "a key missing" sed_wide '/^aa_insets /d'
+badfile "a key twice" sed_wide 's/^\(aa_dpi .*\)$/\1\n\1/'
+badfile "a number that is not one" sed_wide 's/^aa_dpi 180/aa_dpi 18x/'
+badfile "a field too many" sed_wide 's/^aa_wmhm 0 360$/aa_wmhm 0 360 1/'
+badfile "a resolution that is not its stream" sed_wide 's/^aa_stream 1920 1080$/aa_stream 1280 720/'
+badfile "margins outside the stream" sed_wide 's/^aa_margins 0 0 0 360$/aa_margins 0 0 0 1080/'
+badfile "insets outside the UI" sed_wide 's/^aa_insets 505 108 526 60$/aa_insets 900 108 1100 60/'
+badfile "a density out of range" sed_wide 's/^aa_dpi 180 180$/aa_dpi 180 9999/'
+
+# A session ended only for a geometry it did not take, and only while one
+# is active.
+wide "$MS"; apd "$W/aa/apd"; cp "$W/aa/apd" "$W/aa/apd.txt"
+out=$(arun "$W/pa" setup session state 4 put "$W/aa/apd" bye 3000 session print)
+[ "$out" = "create 0 hooked
+setup 0 pool hooked
+session 1 1
+bye 1 reason 1
+session 1 1
+$APD
+main 0 3 160" ] && grep -q 'the session ended with DisconnectSession(1)' "$W/err" && cmp -s "$SES" "$W/aa/apd.txt" \
+    && ok "Android Auto: a new geometry while a session is active ends it (DisconnectSession(1)); the next connection takes it, the session file names it" \
+    || bad "aa bye: '$out' $(cat "$W/err" "$SES")"
+wide "$MS"; wide "$W/aa/seq" 2
+out=$(arun "$W/pa" setup session state 4 put "$W/aa/seq" bye 1000)
+[ "$(echo "$out" | tail -1)" = "no bye" ] && ok "Android Auto: a file whose seq alone changed ends nothing" || bad "aa seq: '$out' $(cat "$W/err")"
+wide "$MS"; apd "$W/aa/apd"
+out=$(arun "$W/pa" setup session state 1 put "$W/aa/apd" bye 1000)
+[ "$(echo "$out" | tail -1)" = "no bye" ] && ok "Android Auto: no session active, nothing ended" || bad "aa idle: '$out' $(cat "$W/err")"
+wide "$MS"; apd "$W/aa/apd"
+out=$(arun "$W/pa" setup state 4 put "$W/aa/apd" bye 1000)
+[ "$(echo "$out" | tail -1)" = "no bye" ] && ok "Android Auto: before any connection read the file, nothing ended" || bad "aa no session: '$out' $(cat "$W/err")"
+wide "$MS"; apd "$W/aa/apd"
+out=$(arun "$W/pa" setup session state 2 put "$W/aa/apd" sleep 700 state 4 bye 3000)
+[ "$(echo "$out" | tail -1)" = "bye 1 reason 1" ] && ok "Android Auto: a session still starting is ended once it is active" || bad "aa starting: '$out' $(cat "$W/err")"
+wide "$MS"; wide "$W/aa/bad"; sed -i '/^aa_res /d' "$W/aa/bad"
+out=$(arun "$W/pa" setup session state 4 put "$W/aa/bad" bye 1000)
+[ "$(echo "$out" | tail -1)" = "no bye" ] && grep -q 'no aa_res' "$W/err" && ok "Android Auto: a bad file ends nothing" || bad "aa bad put: '$out' $(cat "$W/err")"
+aplan "$W/pa3" "$(aaline "" 3)"
+wide "$MS"; apd "$W/aa/apd"
+out=$(arun "$W/pa3" setup session state 4 put "$W/aa/apd" bye 3000)
+[ "$(echo "$out" | tail -1)" = "bye 1 reason 3" ] && ok "Android Auto: DisconnectSession is given the plan's reason" || bad "aa reason: '$out' $(cat "$W/err")"
+
+# What does not check is left as it ships.
+astock() {   # astock <name> <plan> <stderr pattern|-> [VAR=value]: nothing hooked, nothing ended, no session file written
+    n=$1 p=$2 e=$3; shift 3
+    wide "$MS"; apd "$W/aa/apd"; : > "$SES"
+    out=$(env "$@" WOC_AA_SESSION="$SES" sh -c ': > "$0"; WOC_PATCH_PLAN=$1 WOC_PATCH_RESULT=$0 LD_PRELOAD=$2 "$3" "$4" setup session print state 4 put "$5" bye 1000 2> "$6"' \
+        "$W/result" "$p" "$LIB" "$AAS" "$MS" "$W/aa/apd" "$W/err")
+    [ "$(echo "$out" | sed -n 4p)" = "$APD" ] && [ "$(echo "$out" | tail -1)" = "no bye" ] && { [ "$e" = - ] || grep -q "$e" "$W/err"; } && [ ! -s "$SES" ] \
+        && ok "Android Auto: $n: the cluster's keys stay aapd's, nothing ended, the session file empty" || bad "aa $n: '$out' $(cat "$W/err" "$SES")"
+}
+aplan "$W/pn"
+astock "a plan without the aa-size line" "$W/pn" -
+grep -q 'map size' "$W/err" && bad "aa no line: said '$(cat "$W/err")'" || ok "Android Auto: a plan without the aa-size line says nothing of it"
+aplan "$W/pb" "$(aaline 0000000000000000000000000000000000000000)"
+astock "another build of the library" "$W/pb" 'not of the library build the plan was made for'
+astock "an object of another class" "$W/pa" 'its class is not CinemoAndroidAuto' WOC_TEST_AA=other
+astock "a setup pool that is not an NmeMetapool" "$W/pa" 'no NmeMetapool at 0x310' WOC_TEST_POOL=other
+{ echo "wocplan 1"; echo "build-id $(buildid "$AAS")"; echo "edit header 0 00000000 7f454c46"; aaline; echo "end 1"; } > "$W/pu"
+astock "the plan's edits not applied" "$W/pu" 'not applied'
+aplan "$W/po" "$(aaline)"; sed -i "s/^build-id .*/build-id $(buildid "$BIN")/" "$W/po"
+astock "another program's plan" "$W/po" -
+astock "no plan" "$W/none" -
+for l in "aa-size map-size $aalib 5 15 88 310 3d0 1 4 1" "aa-size $MS $aalib 5 5 88 310 3d0 1 4 1" "aa-size $MS $aalib 5 15 84 310 3d0 1 4 1" \
+         "aa-size $MS $aalib 5 15 88 310 3d1 1 4 1" "aa-size $MS $aalib 5 15 88 310 3d0 4 4 1" "aa-size $MS $aalib 5 15 88 310 3d0 1 4 6" \
+         "aa-size $MS $aalib 5 15 88 310 3d0 1 4" "aa-size $MS $aalib 5 15 88 310 3d0 1 4 1 1" "aa-size $MS/ $aalib 5 15 88 310 3d0 1 4 1" \
+         "aa-size $MS xyz 5 15 88 310 3d0 1 4 1" "aa-size $MS $aalib 256 15 88 310 3d0 1 4 1"; do
+    aplan "$W/pl" "$l"
+    astock "a bad aa-size line ($l)" "$W/pl" 'bad aa-size line'
+done
+aplan "$W/p2a" "$(aaline)" "$(aaline)"
+astock "two aa-size lines" "$W/p2a" 'more than one aa-size line'
+
 # Only the linker's own symbols (_init, _fini, the section bounds), the
-# open functions the redirects take and the two the guidance hooks take.
+# open functions the redirects take and the three the hooks take.
 OPENS='open|open64|openat|openat64|__open_2|__open64_2|__openat_2|__openat64_2|fopen|fopen64|freopen|freopen64'
-HOOKS='CinemoCreateIAP|_ZN10vsomeip_v316application_impl4sendESt10shared_ptrINS_7messageEE'
+HOOKS='CinemoCreateIAP|CinemoCreateAndroidAuto|_ZN10vsomeip_v316application_impl4sendESt10shared_ptrINS_7messageEE'
 nm -D --defined-only "$LIB" | grep -v -E " (__bss_start|_edata|_end|_init|_fini|$OPENS|$HOOKS)\$" | grep -q . && bad "exports: $(nm -D --defined-only "$LIB")" || ok "exports the open functions and the hooks only"
-[ "$(nm -D --defined-only "$LIB" | grep -c -E " T ($HOOKS)\$")" -eq 2 ] && ok "exports both hooks" || bad "hooks: $(nm -D --defined-only "$LIB")"
+[ "$(nm -D --defined-only "$LIB" | grep -c -E " T ($HOOKS)\$")" -eq 3 ] && ok "exports the three hooks" || bad "hooks: $(nm -D --defined-only "$LIB")"
 [ "$(nm -D --defined-only "$LIB" | grep -c -E " T ($OPENS)\$")" -eq 12 ] && ok "exports each open function" || bad "open functions: $(nm -D --defined-only "$LIB")"
 [ $fails -eq 0 ] && echo "preload_test: all passed" || { echo "preload_test: $fails failed"; exit 1; }

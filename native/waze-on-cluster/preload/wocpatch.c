@@ -61,10 +61,18 @@
  * phone's route guidance to waze-on-cluster ("The phone's guidance" below),
  * when the env names its socket (WOC_GUIDANCE_SOCKET) and which hook this
  * program takes (WOC_GUIDANCE_HOOK: "cinemo" in carplay, "someip" in aapd).
+ * An aapd plan may also hold an `aa-size` line: Android Auto's cluster
+ * display then takes its geometry from the file it names at each phone
+ * connection, and a session running ends when that file's geometry changes
+ * ("Android Auto's cluster geometry" below). What that hook relies on in
+ * Cinemo's Android Auto library comes from the line too (the patcher's
+ * cinemo_aa_locate.js, from the library on disk); a plan without it hooks
+ * nothing there.
  *
- * Built with the unit's toolchain (gcc 7.5, glibc 2.27). Exports the open
- * functions above, CinemoCreateIAP and vsomeip_v3::application_impl::send,
- * and nothing else.
+ * Built with the unit's toolchain (gcc 7.5, glibc 2.27): libc, libdl and
+ * libpthread. Exports the open functions above, CinemoCreateIAP,
+ * CinemoCreateAndroidAuto and vsomeip_v3::application_impl::send, and
+ * nothing else.
  */
 #define _GNU_SOURCE
 #include <dirent.h>
@@ -74,16 +82,20 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <link.h>
+#include <pthread.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/inotify.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/uio.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 
 #define PLAN_MAX (32 * 1024)
@@ -110,6 +122,18 @@ struct edit {
     int prot;               /* the segment's protection */
 };
 
+/* The plan's aa-size line: Android Auto's cluster geometry from `file` at
+ * each phone connection ("Android Auto's cluster geometry" below). */
+struct aa_plan {
+    char file[PATH_MAX_];
+    unsigned char id[ID_MAX];       /* libNmeAndroidAuto's GNU build-id */
+    size_t id_len;
+    int setup, bye;                 /* ICinemoAndroidAuto's Setup and DisconnectSession slots */
+    unsigned long impl, pool, state;   /* where CinemoAndroidAuto keeps its NmeAndroidAuto,
+                                        * and that its setup pool and session state */
+    unsigned idle, active, reason;  /* the most Setup allows, a session's, DisconnectSession's */
+};
+
 struct plan {
     unsigned char build_id[ID_MAX];
     size_t build_id_len;
@@ -117,6 +141,8 @@ struct plan {
     int n;
     struct redirect redirects[REDIRECTS_MAX];
     int nr;
+    struct aa_plan aa;
+    int has_aa;
 };
 
 /* The redirects in force: set once, by the constructor, after every edit
@@ -227,6 +253,49 @@ static const char *field(const char **at, const char *end, size_t *len) {
 
 static int is(const char *s, size_t len, const char *word) { return len == strlen(word) && memcmp(s, word, len) == 0; }
 
+/* A whole number of 1 to 8 digits in base 10 or 16, at most max: 0, or -1. */
+static int number(const char *s, size_t len, int base, unsigned long max, unsigned long *out) {
+    unsigned long v = 0;
+    if (!s || !len || len > 8) return -1;
+    for (size_t i = 0; i < len; i++) {
+        int d = base == 16 ? hexval((unsigned char)s[i]) : s[i] >= '0' && s[i] <= '9' ? s[i] - '0' : -1;
+        if (d < 0) return -1;
+        v = v * (unsigned long)base + (unsigned long)d;
+    }
+    if (v > max) return -1;
+    *out = v;
+    return 0;
+}
+
+/* An aa-size line's fields after its kind: 0, or -1 when one is missing,
+ * malformed or out of range, or there is one more. */
+static int parse_aa(struct aa_plan *a, const char *p, const char *nl) {
+    static const int base[8] = { 10, 10, 16, 16, 16, 10, 10, 10 };
+    static const unsigned long max[8] = { 255, 255, 0xfff8, 0xfff8, 0xfffc, 255, 255, 5 };
+    const char *f[10];
+    size_t l[10], more;
+    unsigned long v[8];
+    for (int i = 0; i < 10; i++) if (!(f[i] = field(&p, nl, &l[i]))) return -1;
+    if (field(&p, nl, &more) || l[0] >= PATH_MAX_ || f[0][0] != '/' || f[0][l[0] - 1] == '/' || memchr(f[0], 0, l[0])) return -1;
+    long n = unhex(f[1], l[1], a->id, ID_MAX);
+    if (n <= 0) return -1;
+    for (int i = 0; i < 8; i++) if (number(f[2 + i], l[2 + i], base[i], max[i], &v[i]) < 0) return -1;
+    /* the slots two, the pointers 8-aligned, the state 4-aligned, idle
+     * below active, a reason of DisconnectSession's 1-5 */
+    if (v[0] == v[1] || (v[2] & 7) || (v[3] & 7) || (v[4] & 3) || v[5] >= v[6] || v[7] < 1) return -1;
+    memcpy(a->file, f[0], l[0]);
+    a->id_len = (size_t)n;
+    a->setup = (int)v[0];
+    a->bye = (int)v[1];
+    a->impl = v[2];
+    a->pool = v[3];
+    a->state = v[4];
+    a->idle = (unsigned)v[5];
+    a->active = (unsigned)v[6];
+    a->reason = (unsigned)v[7];
+    return 0;
+}
+
 /* The plan (the patcher's plan, "wocplan 1"):
  *   wocplan 1
  *   build-id <hex>
@@ -234,7 +303,16 @@ static int is(const char *s, size_t len, const char *word) { return len == strle
  *   redirect <from> <to>                                  (any number up to
  *                                                          REDIRECTS_MAX;
  *                                                          absolute paths)
+ *   aa-size <file> <build-id hex> <setup> <disconnect> <impl hex> <pool hex>
+ *           <state hex> <idle> <active> <reason>         (at most one; aapd's)
  *   end <edit count>
+ * aa-size: Android Auto's cluster geometry is taken from <file> (absolute) at
+ * each phone connection, in the Cinemo library build <build-id>
+ * (libNmeAndroidAuto): ICinemoAndroidAuto's Setup and DisconnectSession
+ * slots (decimal, 0-255), the offsets of CinemoAndroidAuto's NmeAndroidAuto
+ * and of that one's setup pool and session state, the most Setup allows of
+ * the state, the state of a session and the reason DisconnectSession is
+ * given (1-5) ("Android Auto's cluster geometry" below).
  * Any other line, kind or version refuses the plan. */
 static int parse_plan(struct scratch *s, const char *text, size_t size) {
     struct plan *pl = &s->plan;
@@ -288,6 +366,10 @@ static int parse_plan(struct scratch *s, const char *text, size_t size) {
             memcpy(r->from, from, l2);
             memcpy(r->to, to, l3);
             pl->nr++;
+        } else if (is(k, l1, "aa-size")) {
+            if (pl->has_aa) { because(s, "plan: more than one aa-size line"); return -1; }
+            if (parse_aa(&pl->aa, p, nl) < 0) { because(s, "plan: bad aa-size line %d", lines); return -1; }
+            pl->has_aa = 1;
         } else if (is(k, l1, "end")) {
             const char *v = field(&p, nl, &l2);
             char num[16];
@@ -953,6 +1035,24 @@ static int checked(struct vt_types *c, void **vt, void *obj, int (*check)(void *
     return ok;
 }
 
+/* The pipes safe_copy reads through and libstdc++'s typeinfo classes, for
+ * every hook: made once, by the constructor. NULL, or why there is no pipe
+ * to read through. */
+static const char *reads_init(void) {
+    static int done;
+    static const char *why;
+    if (done) return why;
+    done = 1;
+    char a = 1, b = 0;
+    while (npipes < PIPES && pipe2(pipes[npipes], O_CLOEXEC | O_NONBLOCK) == 0) npipes++;
+    if (!npipes || safe_copy(&b, &a, 1) < 0 || b != 1) why = "no pipe to read through";
+    void **si = dlsym(RTLD_DEFAULT, "_ZTVN10__cxxabiv120__si_class_type_infoE");
+    void **vmi = dlsym(RTLD_DEFAULT, "_ZTVN10__cxxabiv121__vmi_class_type_infoE");
+    si_type = si ? si + 2 : NULL;
+    vmi_type = vmi ? vmi + 2 : NULL;
+    return why;
+}
+
 /* ---- carplay ----------------------------------------------------------- */
 
 /* carplay's iAP2 route guidance (ICinemoIAPRouteGuidance): each callback's
@@ -1188,6 +1288,517 @@ void woc_someip_send(void *self, void *message) {
     ((send_fn)next(&real_send, SEND_SYM))(self, message);
 }
 
+/* ---- Android Auto's cluster geometry ------------------------------------ *
+ *
+ * (PATCH.md "Map size at runtime".) aapd gives Cinemo's Android Auto
+ * library (libNmeAndroidAuto) the displays' video configuration once, as a
+ * metapool, with ICinemoAndroidAuto::Setup; the library copies it into a
+ * metapool of its own, which it reads again at every phone connection,
+ * before it describes the displays to the phone: per display,
+ * GetItemCount(AndroidAuto_Video_Resolution, 0, 0, <display>, -1), then
+ * that display's keys. A plan with an aa-size line makes the cluster's
+ * display take its geometry from the plan's file (patchd's, map_size.js
+ * fileText) at that read, once the plan is applied:
+ *
+ *   - aapd makes its object with the Cinemo SDK's
+ *     CinemoCreateAndroidAuto(ICinemoAndroidAuto **), bound by name, which
+ *     this library exports: it calls the SDK's and, when the object's class
+ *     is CinemoAndroidAuto (its RTTI) and its vtable, Setup and
+ *     DisconnectSession are in the library build the plan names (by GNU
+ *     build-id), points it at a copy of its vtable whose Setup is ours;
+ *   - Setup calls the library's; when that succeeds, it takes the object's
+ *     NmeAndroidAuto (at the plan's impl offset: that class by its RTTI, its
+ *     vtable in that build) and that one's setup pool (at the plan's pool
+ *     offset), which must be libNmeBaseClasses' NmeMetapool (its vtable
+ *     _ZTV11NmeMetapool's, slots 13, 17 and 28 its GetUint32, AddUint32 and
+ *     GetItemCount by name), and points the pool at a copy of that vtable
+ *     whose GetItemCount is ours. Each later Setup's new pool is taken the
+ *     same way;
+ *   - GetItemCount, asked for AndroidAuto_Video_Resolution of a display with
+ *     any configuration (-1), where that display's Display_Type is the
+ *     cluster (1) and it has one configuration, writes the file's geometry
+ *     over that display's 17 keys (AddUint32 replaces an item; the values
+ *     there are read first and put back should a write fail), then calls
+ *     the library's. Every other call goes to it unchanged. The geometry is
+ *     the file's only when the file is whole and consistent (its version,
+ *     seq and end, each key once, a stream of the resolution, margins and
+ *     insets inside it); else the values stay as they are. The text of the
+ *     file the session took goes to the session file the env names
+ *     (WOC_AA_SESSION, made by arming for aapd's user: written in place, in
+ *     one write), for the render; when the session keeps aapd's own
+ *     geometry, or one it cannot tell, that file is emptied;
+ *   - a thread of ours watches the file's folder (inotify, set up by the
+ *     first Setup taken): when the file's geometry differs from the one the
+ *     session running took and the session is active (the plan's state
+ *     value), it ends the session with DisconnectSession(<reason>), as aapd
+ *     does when the phone goes, so that the phone's next connection takes
+ *     it. A session still starting is looked at again every 0.5 s for up to
+ *     10 s. A file whose seq alone changed ends nothing.
+ *
+ * What does not check is left as it ships, said once on stderr. Each
+ * session's change of the cluster's geometry, and each session ended, is
+ * said too. */
+
+#define AA_KEYS 17
+#define POOL_GET 13     /* NmeMetapool::GetUint32(const char *, unsigned, unsigned, unsigned *) */
+#define POOL_ADD 17     /* NmeMetapool::AddUint32(const char *, unsigned, unsigned, unsigned, unsigned) */
+#define POOL_COUNT 28   /* NmeMetapool::GetItemCount(const char *, CINEMO_METATYPE, CINEMO_METALANG, unsigned, unsigned) */
+#define AA_CLUSTER 1    /* AndroidAuto_Video_Display_Type of the cluster's display */
+#define AA_SESSION_WAIT 20   /* times 0.5 s */
+
+/* The keys the file sets, in a geometry's order. */
+static const char *const aa_keys[AA_KEYS] = {
+    "AndroidAuto_Video_Resolution", "AndroidAuto_Video_DPI", "AndroidAuto_Video_Real_DPI",
+    "AndroidAuto_Video_Margin_Left", "AndroidAuto_Video_Margin_Top", "AndroidAuto_Video_Margin_Right", "AndroidAuto_Video_Margin_Bottom",
+    "AndroidAuto_Video_WidthMargin", "AndroidAuto_Video_HeightMargin",
+    "AndroidAuto_Video_Current_Insets_Left", "AndroidAuto_Video_Current_Insets_Top",
+    "AndroidAuto_Video_Current_Insets_Right", "AndroidAuto_Video_Current_Insets_Bottom",
+    "AndroidAuto_Video_Stable_Insets_Left", "AndroidAuto_Video_Stable_Insets_Top",
+    "AndroidAuto_Video_Stable_Insets_Right", "AndroidAuto_Video_Stable_Insets_Bottom",
+};
+
+struct geom { uint32_t v[AA_KEYS]; unsigned long seq; };
+
+typedef int (*pool_get_fn)(void *, const char *, unsigned, unsigned, uint32_t *);
+typedef int (*pool_add_fn)(void *, const char *, unsigned, unsigned, uint32_t, unsigned);
+typedef size_t (*pool_count_fn)(void *, const char *, int, int, unsigned, unsigned);
+typedef int (*setup_fn)(void *, void *);
+typedef int (*bye_fn)(void *, unsigned);
+
+static struct aa_plan aa;   /* set once by the constructor, before aa_on */
+static int aa_on;
+static void *aa_self, *aa_impl;   /* the object whose Setup was taken, its NmeAndroidAuto */
+static struct vt_types aa_types, impl_types, pool_types;
+static const char *aa_why = "";   /* why the last check of an object failed, for the log */
+static int watching;
+
+/* What the session running took: its geometry, once a session started. */
+static struct geom session;
+static int session_known, session_lock;
+
+/* One line on stderr (the journal), in one write. */
+static void __attribute__((format(printf, 1, 2))) say(const char *fmt, ...) {
+    static const char head[] = "wocpatch: map size: ";
+    char line[400];
+    size_t n = sizeof head - 1, room = sizeof line - n - 1;
+    memcpy(line, head, n);
+    va_list ap;
+    va_start(ap, fmt);
+    int m = vsnprintf(line + n, room, fmt, ap);
+    va_end(ap);
+    if (m < 0) return;
+    n += (size_t)m < room ? (size_t)m : room - 1;
+    line[n++] = '\n';
+    int saved = errno;
+    (void)!write(2, line, n);
+    errno = saved;
+}
+
+/* Said once: each flag a kind of line. */
+static int said_obj, said_impl, said_pool, said_copy, said_count, said_values, said_state;
+#define SAY_ONCE(flag, ...) do { if (!__atomic_exchange_n(&(flag), 1, __ATOMIC_ACQ_REL)) say(__VA_ARGS__); } while (0)
+
+/* Why the file was last not taken, said when it changes. */
+static char file_why[200];
+static int file_lock;
+static void file_said(const char *why) {
+    lock(&file_lock);
+    int fresh = strcmp(file_why, why) != 0;
+    if (fresh) snprintf(file_why, sizeof file_why, "%s", why);
+    unlock(&file_lock);
+    if (fresh && why[0]) say("%s: the cluster display keeps the geometry it has", why);
+}
+
+/* The file's geometry, and its text in text (FILE_MAX bytes; *len its
+ * length): 0, or -1 with why. Version 1 (map_size.js fileText): "wocsize
+ * 1" first, "end <seq>" last, the aa_ keys below once each (whole numbers),
+ * any other line passed over. */
+#define FILE_MAX 4096
+static int read_geom(struct geom *g, char *text, size_t *len, char *why, size_t cap) {
+    static const char *const keys[] = { "aa_res", "aa_stream", "aa_dpi", "aa_margins", "aa_wmhm", "aa_insets" };
+    static const int counts[] = { 1, 2, 2, 4, 2, 4 };
+    static const uint32_t sw[] = { 800, 1280, 1920 }, sh[] = { 480, 720, 1080 };
+    unsigned long got[6][4], seq = 0, end = 0, v;
+    int seen[6] = { 0 }, has_seq = 0, ended = 0, lines = 0;
+    size_t n;
+    if (read_file(aa.file, text, FILE_MAX, &n) < 0) { snprintf(why, cap, "%s: %s", aa.file, strerror(errno)); return -1; }
+    *len = n;
+    for (const char *at = text, *stop = text + n; at < stop;) {
+        const char *nl = memchr(at, '\n', (size_t)(stop - at)), *p = at, *k;
+        size_t kl, l;
+        if (!nl) { snprintf(why, cap, "%s: cut short", aa.file); return -1; }
+        at = nl + 1;
+        if (ended) { snprintf(why, cap, "%s: lines after its end", aa.file); return -1; }
+        if (!(k = field(&p, nl, &kl))) { snprintf(why, cap, "%s: an empty line", aa.file); return -1; }
+        if (lines++ == 0) {
+            const char *f = field(&p, nl, &l);
+            if (!is(k, kl, "wocsize") || !f || !is(f, l, "1") || field(&p, nl, &l)) { snprintf(why, cap, "%s: not a version 1 file", aa.file); return -1; }
+            continue;
+        }
+        if (is(k, kl, "seq") || is(k, kl, "end")) {
+            const char *f = field(&p, nl, &l);
+            if (number(f, l, 10, 99999999, &v) < 0 || field(&p, nl, &l)) { snprintf(why, cap, "%s: a bad %.*s line", aa.file, (int)kl, k); return -1; }
+            if (k[0] == 's') { seq = v; has_seq = 1; } else { end = v; ended = 1; }
+            continue;
+        }
+        for (int i = 0; i < 6; i++) {
+            if (!is(k, kl, keys[i])) continue;
+            if (seen[i]++) { snprintf(why, cap, "%s: %s twice", aa.file, keys[i]); return -1; }
+            for (int j = 0; j < counts[i]; j++) {
+                const char *f = field(&p, nl, &l);
+                if (number(f, l, 10, 99999, &got[i][j]) < 0) { snprintf(why, cap, "%s: a bad %s line", aa.file, keys[i]); return -1; }
+            }
+            if (field(&p, nl, &l)) { snprintf(why, cap, "%s: a bad %s line", aa.file, keys[i]); return -1; }
+        }
+    }
+    if (!ended) { snprintf(why, cap, "%s: cut short", aa.file); return -1; }
+    if (!has_seq || end != seq) { snprintf(why, cap, "%s: its end is not its seq", aa.file); return -1; }
+    for (int i = 0; i < 6; i++) if (!seen[i]) { snprintf(why, cap, "%s: no %s", aa.file, keys[i]); return -1; }
+    unsigned long res = got[0][0], w = got[1][0], h = got[1][1], *m = got[3], *in = got[5];
+    if (res < 1 || res > 3 || w != sw[res - 1] || h != sh[res - 1]) { snprintf(why, cap, "%s: aa_res %lu is not a %lux%lu stream", aa.file, res, w, h); return -1; }
+    if (got[2][0] < 50 || got[2][0] > 1000 || got[2][1] < 50 || got[2][1] > 1000) { snprintf(why, cap, "%s: a density out of 50-1000", aa.file); return -1; }
+    if (m[0] + m[2] >= w || m[1] + m[3] >= h || in[0] + in[2] >= w - m[0] - m[2] || in[1] + in[3] >= h - m[1] - m[3]) {
+        snprintf(why, cap, "%s: margins or insets outside the stream", aa.file);
+        return -1;
+    }
+    const unsigned long vals[AA_KEYS] = { res, got[2][0], got[2][1], m[0], m[1], m[2], m[3], got[4][0], got[4][1],
+                                          in[0], in[1], in[2], in[3], in[0], in[1], in[2], in[3] };
+    for (int i = 0; i < AA_KEYS; i++) g->v[i] = (uint32_t)vals[i];
+    g->seq = seq;
+    return 0;
+}
+
+static int same(const struct geom *a, const struct geom *b) { return memcmp(a->v, b->v, sizeof a->v) == 0; }
+static void geom_text(const struct geom *g, char *out, size_t cap) {
+    static const char *const stream[] = { "?", "800x480", "1280x720", "1920x1080" };
+    const uint32_t *v = g->v;
+    snprintf(out, cap, "%s stream, %u/%u dpi, margins %u %u %u %u, insets %u %u %u %u", stream[v[0] <= 3 ? v[0] : 0], v[1], v[2],
+             v[3], v[4], v[5], v[6], v[9], v[10], v[11], v[12]);
+}
+
+static void session_is(const struct geom *g) {
+    lock(&session_lock);
+    if (g) session = *g;
+    session_known = !!g;
+    unlock(&session_lock);
+}
+
+/* The session file (WOC_AA_SESSION, which arming made for aapd's user;
+ * never created here): the map-size file the session took, as it read
+ * (`len` bytes), or empty when the session has the geometry aapd set up;
+ * written in place, in one write. For the render, which takes only a whole
+ * file. */
+static char aa_session[PATH_MAX_];
+static int said_session;
+static void session_file(const char *text, size_t len) {
+    if (!aa_session[0]) return;
+    int saved = errno, fd = open(aa_session, O_WRONLY | O_TRUNC | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0) SAY_ONCE(said_session, "%s cannot be written (%s): the render keeps its own crop", aa_session, strerror(errno));
+    else {
+        if (len && write(fd, text, len) != (ssize_t)len) SAY_ONCE(said_session, "%s not written whole: the render keeps its own crop", aa_session);
+        close(fd);
+    }
+    errno = saved;
+}
+
+/* The file last written over the cluster's display (refresh's thread
+ * only): its geometry and text, for a connection that keeps it. */
+static struct geom applied;
+static char applied_text[FILE_MAX];
+static size_t applied_len;
+static int applied_known;
+
+/* The session keeps the geometry `was`: the session file names the file
+ * that geometry came from, or is empty (aapd's own). */
+static void session_keeps(const struct geom *was) {
+    if (was && applied_known && same(was, &applied)) session_file(applied_text, applied_len);
+    else session_file("", 0);
+}
+
+/* Display a's geometry in the pool: 0, or -1 when a key cannot be read. */
+static int pool_geom(void *pool, void **vt, unsigned a, struct geom *g) {
+    for (int i = 0; i < AA_KEYS; i++) if (((pool_get_fn)vt[POOL_GET])(pool, aa_keys[i], a, 0, &g->v[i]) != 0) return -1;
+    g->seq = 0;
+    return 0;
+}
+static int pool_put(void *pool, void **vt, unsigned a, const struct geom *g) {
+    int bad = 0;
+    for (int i = 0; i < AA_KEYS; i++) if (((pool_add_fn)vt[POOL_ADD])(pool, aa_keys[i], a, 0, g->v[i], 0) != 0) bad = 1;
+    return bad ? -1 : 0;
+}
+
+/* The cluster's display (a) about to be read for a session: the file's
+ * geometry written over it. vt: the pool's own vtable. */
+static void refresh(void *pool, void **vt, unsigned a) {
+    uint32_t type;
+    struct geom was, g;
+    char why[200], from[120], to[120], text[FILE_MAX];
+    size_t len = 0;
+    if (((pool_get_fn)vt[POOL_GET])(pool, "AndroidAuto_Video_Display_Type", a, 0, &type) != 0 || type != AA_CLUSTER) return;
+    if (pool_geom(pool, vt, a, &was) < 0) {
+        SAY_ONCE(said_values, "the cluster display's values (display %u) cannot be read: left as they are", a);
+        session_is(NULL);
+        session_keeps(NULL);
+        return;
+    }
+    size_t n = ((pool_count_fn)vt[POOL_COUNT])(pool, aa_keys[0], 0, 0, a, 0xffffffffu);
+    if (n != 1) {
+        SAY_ONCE(said_count, "the cluster display (display %u) has %lu configurations, not 1: left as it is", a, (unsigned long)n);
+        session_is(&was);
+        session_keeps(NULL);
+        return;
+    }
+    if (read_geom(&g, text, &len, why, sizeof why) < 0) { file_said(why); session_is(&was); session_keeps(&was); return; }
+    file_said("");
+    if (!same(&g, &was) && pool_put(pool, vt, a, &g) < 0) {
+        (void)pool_put(pool, vt, a, &was);
+        SAY_ONCE(said_values, "the cluster display's values (display %u) cannot be written: put back as they were", a);
+        session_is(&was);
+        session_keeps(&was);
+        return;
+    }
+    applied = g;
+    memcpy(applied_text, text, len);
+    applied_len = len;
+    applied_known = 1;
+    session_is(&g);
+    session_file(text, len);
+    if (same(&g, &was)) return;
+    geom_text(&was, from, sizeof from);
+    geom_text(&g, to, sizeof to);
+    say("this connection's cluster display: %s (was %s; file seq %lu)", to, from, g.seq);
+}
+
+static size_t pool_count(void *pool, const char *name, int type, int lang, unsigned a, unsigned b) {
+    void **vt = orig_of(*(void ***)pool);
+    if (b == 0xffffffffu && name && strcmp(name, aa_keys[0]) == 0) refresh(pool, vt, a);
+    return ((pool_count_fn)vt[POOL_COUNT])(pool, name, type, lang, a, b);
+}
+
+/* The session running ended for a geometry it did not take. */
+static void bye(const struct geom *was, const struct geom *now) {
+    void *self = __atomic_load_n(&aa_self, __ATOMIC_ACQUIRE), **vt, **orig;
+    char from[120], to[120];
+    if (safe_copy(&vt, self, sizeof vt) < 0 || !(orig = orig_of(vt))) return;
+    int r = ((bye_fn)orig[aa.bye])(self, aa.reason);
+    geom_text(was, from, sizeof from);
+    geom_text(now, to, sizeof to);
+    if (r == 0) say("the cluster display changes to %s (file seq %lu; the session has %s): the session ended with DisconnectSession(%u), "
+                    "for the phone to connect again and take it", to, now->seq, from, aa.reason);
+    else say("the cluster display changes to %s (file seq %lu; the session has %s): DisconnectSession(%u) failed (0x%x); "
+             "the phone's next connection takes it", to, now->seq, from, aa.reason, (unsigned)r);
+}
+
+/* The file changed: the session running ended when it has another geometry. */
+static void changed(void) {
+    struct geom g, s;
+    char why[200], text[FILE_MAX];
+    size_t len;
+    for (int tries = 0;; tries++) {
+        if (read_geom(&g, text, &len, why, sizeof why) < 0) { file_said(why); return; }
+        file_said("");
+        lock(&session_lock);
+        int known = session_known;
+        s = session;
+        unlock(&session_lock);
+        if (!known || same(&g, &s)) return;
+        uint32_t st;
+        if (safe_copy(&st, (const char *)__atomic_load_n(&aa_impl, __ATOMIC_ACQUIRE) + aa.state, sizeof st) < 0) {
+            SAY_ONCE(said_state, "the session state cannot be read: no session is ended for a new size");
+            return;
+        }
+        if (st == aa.active) { bye(&s, &g); return; }
+        if (st <= aa.idle || tries >= AA_SESSION_WAIT) return;
+        struct timespec half = { 0, 500000000 };
+        nanosleep(&half, NULL);
+    }
+}
+
+static int watch_fd = -1;
+static void *watch(void *arg) {
+    const char *base = strrchr(aa.file, '/') + 1;
+    char buf[2048] __attribute__((aligned(8)));
+    (void)arg;
+    for (;;) {
+        ssize_t n = read(watch_fd, buf, sizeof buf);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) { say("watching %s stopped: %s", aa.file, n < 0 ? strerror(errno) : "end of events"); return NULL; }
+        int hit = 0, gone = 0;
+        for (ssize_t i = 0; i + (ssize_t)sizeof(struct inotify_event) <= n;) {
+            const struct inotify_event *e = (const struct inotify_event *)(buf + i);
+            if (e->mask & IN_Q_OVERFLOW) hit = 1;
+            if (e->mask & IN_IGNORED) gone = 1;
+            if (e->len && strcmp(e->name, base) == 0) hit = 1;
+            i += (ssize_t)(sizeof *e + e->len);
+        }
+        if (hit) changed();
+        if (gone) { say("%s's folder is gone: no longer watched", aa.file); return NULL; }
+    }
+}
+
+/* The watch on the file's folder, set before Setup returns, and the thread
+ * that reads it (every signal blocked in it: aapd's stay its own). */
+static void start_watch(void) {
+    char dir[PATH_MAX_];
+    const char *slash = strrchr(aa.file, '/');
+    size_t dl = slash == aa.file ? 1 : (size_t)(slash - aa.file);
+    memcpy(dir, aa.file, dl);
+    dir[dl] = 0;
+    int fd = inotify_init1(IN_CLOEXEC);
+    if (fd < 0 || inotify_add_watch(fd, dir, IN_CLOSE_WRITE | IN_MOVED_TO) < 0) {
+        say("%s cannot be watched (%s): a session running keeps its geometry until the phone connects again", dir, strerror(errno));
+        if (fd >= 0) close(fd);
+        return;
+    }
+    watch_fd = fd;
+    sigset_t all, old;
+    pthread_attr_t at;
+    pthread_t t;
+    sigfillset(&all);
+    pthread_sigmask(SIG_SETMASK, &all, &old);
+    int r = pthread_attr_init(&at);
+    if (r == 0) {
+        pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+        pthread_attr_setstacksize(&at, 128 * 1024);
+        r = pthread_create(&t, &at, watch, NULL);
+        pthread_attr_destroy(&at);
+    }
+    pthread_sigmask(SIG_SETMASK, &old, NULL);
+    if (r != 0) { say("no thread to watch %s (%s)", dir, strerror(r)); close(fd); watch_fd = -1; }
+}
+
+/* Whether a lies in a loaded object whose GNU build-id is the plan's. */
+struct obj_scan { uintptr_t a; struct image img; };
+static int object_of(struct dl_phdr_info *info, size_t size, void *data) {
+    struct obj_scan *o = data;
+    (void)size;
+    for (int i = 0; i < info->dlpi_phnum; i++) {
+        const ElfW(Phdr) *p = &info->dlpi_phdr[i];
+        uintptr_t lo = info->dlpi_addr + p->p_vaddr;
+        if (p->p_type == PT_LOAD && o->a >= lo && o->a - lo < p->p_memsz) {
+            o->img.base = info->dlpi_addr;
+            o->img.phdr = info->dlpi_phdr;
+            o->img.phnum = info->dlpi_phnum;
+            o->img.found = 1;
+            return 1;
+        }
+    }
+    return 0;
+}
+static int of_build(const void *a) {
+    struct obj_scan o;
+    const unsigned char *id;
+    size_t len;
+    memset(&o, 0, sizeof o);
+    o.a = (uintptr_t)a;
+    dl_iterate_phdr(object_of, &o);
+    return o.img.found && build_id(&o.img, &id, &len) == 0 && len == aa.id_len && memcmp(id, aa.id, len) == 0;
+}
+static int is_fn(void *fn, const char *sym) {
+    Dl_info i;
+    return dladdr(fn, &i) && i.dli_sname && strcmp(i.dli_sname, sym) == 0;
+}
+
+/* The object: its class CinemoAndroidAuto, its vtable and its Setup and
+ * DisconnectSession in the plan's build. */
+static int aa_ok(void **vt, void *obj) {
+    const void *h[2];
+    void *f[2];
+    int n;
+    (void)obj;
+    if (vt_head(vt, h) != 0 || h[0] || !ti_named(h[1], "17CinemoAndroidAuto")) { aa_why = "its class is not CinemoAndroidAuto"; return 0; }
+    if ((n = slots_of(vt, VT_MAX)) <= aa.setup || n <= aa.bye || n > VT_MAX) { aa_why = "its vtable is not as long as the plan's slots"; return 0; }
+    if (safe_copy(&f[0], vt + aa.setup, sizeof f[0]) < 0 || safe_copy(&f[1], vt + aa.bye, sizeof f[1]) < 0 || !of_build(vt) || !of_build(f[0]) ||
+        !of_build(f[1])) { aa_why = "it is not of the library build the plan was made for"; return 0; }
+    return 1;
+}
+/* Its NmeAndroidAuto: that class, its vtable in the plan's build. */
+static int impl_ok(void **vt, void *obj) {
+    const void *h[2];
+    (void)obj;
+    return vt_head(vt, h) == 0 && !h[0] && ti_named(h[1], "14NmeAndroidAuto") && of_build(vt);
+}
+/* The setup pool: an NmeMetapool, by its vtable and the three slots used. */
+static int pool_ok(void **vt, void *obj) {
+    Dl_info i;
+    void *s[POOL_COUNT + 1];
+    (void)obj;
+    return dladdr(vt, &i) && i.dli_sname && strcmp(i.dli_sname, "_ZTV11NmeMetapool") == 0 && (char *)vt == (char *)i.dli_saddr + 2 * sizeof(void *) &&
+           slots_of(vt, VT_MAX) > POOL_COUNT && safe_copy(s, vt, sizeof s) == 0 && is_fn(s[POOL_GET], "_ZNK11NmeMetapool9GetUint32EPKcjjPj") &&
+           is_fn(s[POOL_ADD], "_ZN11NmeMetapool9AddUint32EPKcjjjj") &&
+           is_fn(s[POOL_COUNT], "_ZNK11NmeMetapool12GetItemCountEPKc15CINEMO_METATYPE15CINEMO_METALANGjj");
+}
+
+/* After a Setup of the object self: its setup pool's GetItemCount ours. */
+static void take_pool(void *self) {
+    void *impl, *pool, **vt;
+    if (safe_copy(&impl, (const char *)self + aa.impl, sizeof impl) < 0 || !impl || ((uintptr_t)impl & 7) || safe_copy(&vt, impl, sizeof vt) < 0 ||
+        !vt || ((uintptr_t)vt & 7) || !checked(&impl_types, vt, impl, impl_ok)) {
+        SAY_ONCE(said_impl, "no NmeAndroidAuto at 0x%lx of aapd's Android Auto object: the cluster display left as aapd sets it up", aa.impl);
+        return;
+    }
+    if (safe_copy(&pool, (const char *)impl + aa.pool, sizeof pool) < 0 || !pool || ((uintptr_t)pool & 7) || safe_copy(&vt, pool, sizeof vt) < 0 ||
+        !vt || ((uintptr_t)vt & 7) || (!orig_of(vt) && !checked(&pool_types, vt, pool, pool_ok))) {
+        SAY_ONCE(said_pool, "no NmeMetapool at 0x%lx of the NmeAndroidAuto: the cluster display left as aapd sets it up", aa.pool);
+        return;
+    }
+    if (!orig_of(vt)) {
+        int n = slots_of(vt, VT_MAX), repl[] = { POOL_COUNT };
+        void *const fns[] = { (void *)pool_count };
+        void **copy = n > POOL_COUNT ? copy_of(vt, n, repl, fns, 1) : NULL;
+        if (!copy) { SAY_ONCE(said_copy, "no copy of the setup pool's vtable: the cluster display left as aapd sets it up"); return; }
+        __atomic_store_n((void ***)pool, copy, __ATOMIC_RELEASE);
+    }
+    __atomic_store_n(&aa_impl, impl, __ATOMIC_RELEASE);
+    __atomic_store_n(&aa_self, self, __ATOMIC_RELEASE);
+    if (!__atomic_exchange_n(&watching, 1, __ATOMIC_ACQ_REL)) {
+        say("Android Auto's cluster display follows %s at each phone connection", aa.file);
+        start_watch();
+    }
+}
+
+static int aa_setup(void *self, void *config) {
+    void **orig = orig_of(*(void ***)self);
+    int r = ((setup_fn)orig[aa.setup])(self, config);
+    if (r == 0) take_pool(self);
+    return r;
+}
+
+static void *real_create_aa;
+EXPORT int woc_create_aa(void **out) __asm__("CinemoCreateAndroidAuto");
+int woc_create_aa(void **out) {
+    int r = ((create_fn)next(&real_create_aa, "CinemoCreateAndroidAuto"))(out);
+    if (r != 0 || !out || !*out || !__atomic_load_n(&aa_on, __ATOMIC_ACQUIRE)) return r;
+    void *obj = *out, **vt;
+    if (((uintptr_t)obj & 7) || safe_copy(&vt, obj, sizeof vt) < 0 || !vt || ((uintptr_t)vt & 7) || orig_of(vt)) return r;
+    if (!checked(&aa_types, vt, obj, aa_ok)) {
+        SAY_ONCE(said_obj, "aapd's Android Auto object is not what the plan names (%s): the cluster display left as aapd sets it up", aa_why);
+        return r;
+    }
+    int n = slots_of(vt, VT_MAX), repl[] = { aa.setup };
+    void *const fns[] = { (void *)aa_setup };
+    void **copy = copy_of(vt, n, repl, fns, 1);
+    if (copy) __atomic_store_n((void ***)obj, copy, __ATOMIC_RELEASE);
+    else SAY_ONCE(said_copy, "no copy of the Android Auto object's vtable: the cluster display left as aapd sets it up");
+    return r;
+}
+
+/* The plan's aa-size line, once the plan is applied, and the session file
+ * the env names. */
+static void aa_init(const struct aa_plan *a) {
+    const char *why = reads_init();
+    char id[2 * ID_MAX + 1];
+    for (size_t i = 0; i < a->id_len; i++) snprintf(id + 2 * i, 3, "%02x", a->id[i]);
+    id[2 * a->id_len] = 0;
+    if (!why && !dlsym(RTLD_NEXT, "CinemoCreateAndroidAuto")) why = "no CinemoCreateAndroidAuto in this program";
+    if (why) { say("off: %s", why); return; }
+    aa = *a;
+    const char *ses = getenv("WOC_AA_SESSION");
+    if (ses && ses[0] == '/' && strlen(ses) < sizeof aa_session) strcpy(aa_session, ses);
+    say("on: %s, libNmeAndroidAuto %s, the session's in %s", aa.file, id, aa_session[0] ? aa_session : "no file");
+    __atomic_store_n(&aa_on, 1, __ATOMIC_RELEASE);
+}
+
 /* The hook the env names, once the plan is applied: its socket and pipes
  * made, the functions it calls looked up, then switched on. Silent when not
  * asked. */
@@ -1205,15 +1816,7 @@ static void guidance_init(void) {
         guide_fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
         if (guide_fd < 0) why = "no socket";
     }
-    if (!why) {
-        char a = 1, b = 0;
-        while (npipes < PIPES && pipe2(pipes[npipes], O_CLOEXEC | O_NONBLOCK) == 0) npipes++;
-        if (!npipes || safe_copy(&b, &a, 1) < 0 || b != 1) why = "no pipe to read through";
-    }
-    void **si = dlsym(RTLD_DEFAULT, "_ZTVN10__cxxabiv120__si_class_type_infoE");
-    void **vmi = dlsym(RTLD_DEFAULT, "_ZTVN10__cxxabiv121__vmi_class_type_infoE");
-    si_type = si ? si + 2 : NULL;
-    vmi_type = vmi ? vmi + 2 : NULL;
+    if (!why) why = reads_init();
     char line[200];
     int l = why ? snprintf(line, sizeof line, "wocpatch: no guidance hook: %s\n", why)
                 : snprintf(line, sizeof line, "wocpatch: guidance hook %s to %s\n", hook, path);
@@ -1261,6 +1864,7 @@ __attribute__((constructor)) static void wocpatch_init(void) {
             report(s, 1);
             applied = 1;
             guidance_init();
+            if (s->plan.has_aa) aa_init(&s->plan.aa);
         }
     }
     munmap(s, sizeof *s);
