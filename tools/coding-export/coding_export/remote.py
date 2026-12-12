@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The database to the MGU, the backups back (ssh + tar; the MGU has busybox tar)."""
+"""The database to the MGU, the backups back (ssh + tar; the MGU's tar is bsdtar 3.3.2, whose archive without
+-f is the tape /dev/st0, so every tar names stdin or stdout with -f -)."""
 import io
 import os
 import shlex
@@ -11,7 +12,7 @@ def push_script(base):
     n, d, o = base + "/db.new", base + "/db", base + "/db.old"
     return (
         "set -e; rm -rf %(n)s; mkdir -p %(n)s; "
-        "tar -x -C %(n)s || { rm -rf %(n)s; echo 'push: tar extract failed' >&2; exit 1; }; "
+        "tar -x -f - -C %(n)s || { rm -rf %(n)s; echo 'push: tar extract failed' >&2; exit 1; }; "
         "if [ ! -f %(n)s/db/keys.json ] || [ ! -f %(n)s/db/index.json ]; then "
         "rm -rf %(n)s; echo 'push: tree lacks db/keys.json or db/index.json' >&2; exit 1; fi; "
         "chmod 600 %(n)s/db/keys.json; "
@@ -69,7 +70,7 @@ def push(db_dir, host, port, key, ssh_opts=None):
 
 
 def pull_backups(out_dir, host, port, key, ssh_opts=None):
-    r = subprocess.run(ssh_base(host, port, key, extra_ssh_opts(ssh_opts)) + ["tar -c -C /var/opt/coding backups"],
+    r = subprocess.run(ssh_base(host, port, key, extra_ssh_opts(ssh_opts)) + ["tar -c -f - -C /var/opt/coding backups"],
                        capture_output=True)
     if r.returncode != 0:
         raise RuntimeError("pull failed: %s" % r.stderr.decode(errors="replace")[-400:])

@@ -31,7 +31,8 @@ class RemoteTest(unittest.TestCase):
                           "root@192.168.0.169"])
         s = remote.PUSH_SCRIPT
         self.assertEqual(s, remote.push_script("/var/opt/coding"))
-        self.assertIn("tar -x -C /var/opt/coding/db.new", s)
+        # the MGU's tar is bsdtar 3.3.2, whose archive without -f is the tape /dev/st0: name stdin
+        self.assertIn("tar -x -f - -C /var/opt/coding/db.new", s)
         self.assertIn("mv /var/opt/coding/db.new/db /var/opt/coding/db", s)
         self.assertIn("chmod 600 /var/opt/coding/db.new/db/keys.json", s)
 
@@ -65,6 +66,8 @@ class RemoteTest(unittest.TestCase):
                 "-o", "UserKnownHostsFile=/s/kh", "-o", "StrictHostKeyChecking=yes", "root@h"]
         self.assertEqual([c[:-1] for c in calls], [want, want])
         self.assertEqual(calls[0][-1], remote.PUSH_SCRIPT)
+        # bsdtar on the MGU writes to the tape /dev/st0 without -f: name stdout
+        self.assertEqual(calls[1][-1], "tar -c -f - -C /var/opt/coding backups")
 
     def test_cli_forwards_ssh_opt(self):
         seen = []
