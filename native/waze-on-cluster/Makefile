@@ -11,7 +11,8 @@
 #                             the opt-in settings, aapd's input relay payloads, the map feed
 #                             against the shared renderer, the kit's tests, patcher,
 #                             the aapd locator on every build in AAPD_BIN and
-#                             AAPD_BINS, the Android Auto library's in CINEMO_AA_LIB,
+#                             AAPD_BINS, the Android Auto library's in CINEMO_AA_LIB, the
+#                             CarPlay library's in CINEMO_CP_LIB with carplay's,
 #                             patchd patch/install activation/DLT/restart/driver profiles, the CarPlay
 #                             Wi-Fi band, capture, boot-recovery, journal keeper, logs
 #                             page, the logs archive and its firewall rule, unit tests,
@@ -108,7 +109,7 @@ test-bin: $(CPP_TESTS)
 NODE_TESTS = locate permissions file_mode mutation undo rollback_conf patch patchd_patch patchd_activate \
 	patchd_hud patchd_profile patchd_profile_write patchd_dlt patchd_reboot patchd_wifi wifi_band dlt_capture capture_host recovery recovery_watcher recovery_boot \
 	recovery_lock recmgr_list inmem journal_keep journal_keep_native logs collect_logs logs_fw units x86_flow aapd_locate aapd head_unit coding \
-	map_size patchd_map_size cinemo_aa_locate
+	map_size patchd_map_size cinemo_aa_locate cinemo_cp_locate
 NODE_RUNS = $(addprefix node-,$(NODE_TESTS)) $(addprefix node-rollback.,$(ROLLBACK_PART_IDS))
 
 test-node: $(DAEMONS_HOST)
@@ -348,8 +349,8 @@ daemons-target:
 
 # The in-memory carplay patch (preload/wocpatch.c, PATCH.md "In memory"):
 # C, no C++ runtime, libc, libdl and libpthread only; exports only the open
-# functions its redirects take, the two its guidance hooks take and Android
-# Auto's CinemoCreateAndroidAuto.
+# functions its redirects take, the two its guidance hooks take and the
+# map size hooks' CinemoCreateAndroidAuto and CinemoCreateCarPlay.
 PRELOAD_FLAGS = -std=gnu99 -Os -msse4.2 -mpopcnt -mtune=intel -Wall -Wextra -Werror -fPIC -fvisibility=hidden -D_FORTIFY_SOURCE=2 -ffunction-sections -fdata-sections -fno-asynchronous-unwind-tables
 PRELOAD_LINK = -shared -Wl,-z,now -Wl,-z,relro -Wl,--no-undefined -Wl,--gc-sections
 # dlsym (the redirects' next open functions) is in libdl on glibc 2.27,
@@ -380,6 +381,10 @@ test-preload-in-docker: $(BUILD)/preload/libwocpatch.so $(BUILD)/preload/libwocp
 	gcc -std=gnu99 -O2 -Wall -Werror -fPIC -shared -Wl,--build-id -o $(BUILD)/preload/libcinemo-aa.so preload/test/cinemo_aa.c -lstdc++
 	gcc -std=gnu99 -O2 -Wall -Werror -fPIE -pie -Wl,--build-id -o $(BUILD)/preload/aasize preload/test/aasize.c -ldl \
 		-L$(BUILD)/preload -lcinemo-aa -lstdc++ -Wl,-rpath,'$$ORIGIN'
+	gcc -std=gnu99 -O2 -Wall -Werror -fPIC -shared -Wl,--build-id -o $(BUILD)/preload/libcinemo-cp.so preload/test/cinemo_cp.c -lstdc++
+	gcc -std=gnu99 -O2 -Wall -Werror -fPIC -shared -o $(BUILD)/preload/libmainloop.so preload/test/mainloop.c -lpthread
+	gcc -std=gnu99 -O2 -Wall -Werror -fPIE -pie -Wl,--build-id -o $(BUILD)/preload/cpsize preload/test/cpsize.c -ldl -lpthread \
+		-L$(BUILD)/preload -lcinemo-cp -lmainloop -lstdc++ -Wl,-rpath,'$$ORIGIN'
 	sh preload/test/preload_test.sh $(abspath $(BUILD)/preload/libwocpatch.so) $(abspath $(BUILD)/preload/target) $(abspath $(BUILD)/preload/work)
 
 # A test build that aborts once it has applied: an armed start that crashes.

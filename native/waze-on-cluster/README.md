@@ -332,8 +332,10 @@ disk for it.
 hosted_vpp_scale and always_packed" below).
 
 An app can ask patchd for another map size at runtime (PATCH.md "Map size
-at runtime"); patchd writes the size in effect to its map size file, and
-at each phone connection aapd's preload writes the one the session took
+at runtime"); patchd writes the size in effect to its map size file.
+carplay's preload gives the phone's next CarPlay session that size (it
+ends a session running for it), whose stream is then that size, used
+whole. At each phone connection aapd's preload writes the one the session took
 to `map_size_file` (`/run/woc-preload/aapd.session`, PATCH.md "The
 session file"). The decoder reads that file again at each
 SPS, where the phone's stream starts, and crops a picture of Android

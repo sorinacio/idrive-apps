@@ -99,6 +99,11 @@
       "mode": "0644"
     },
     {
+      "path": "cinemo_cp_locate.js",
+      "from": "patch/cinemo_cp_locate.js",
+      "mode": "0644"
+    },
+    {
       "path": "aapd_conf.js",
       "from": "patch/aapd_conf.js",
       "mode": "0644"

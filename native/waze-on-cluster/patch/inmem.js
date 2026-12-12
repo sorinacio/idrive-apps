@@ -144,7 +144,8 @@ function writeWhole(file, data, mode, sync) {
 /* The record as written (v 1; v 2 for a plan releases before 0.14.19 must
  * not arm; v 3 for one releases before 0.14.20 must not arm: an aapd plan
  * with a redirect; v 4 for one releases before this one must not arm: an
- * aapd plan with an aa-size line), or null. */
+ * aapd plan with an aa-size line, a carplay plan with a cp-size line), or
+ * null. */
 function readRecord(name) {
     var r = null;
     try { r = JSON.parse(fs.readFileSync(paths(name).record, 'utf8')); } catch (e) { return null; }
@@ -255,8 +256,9 @@ function makePlan(name, args, timeoutMs, cb) {
         var proven = sum.coding === 'ok' && same && prior.proven === true && prior.trial !== true &&
             (prior.enabled === true || prior.by === 'user');
         var onTrial = !proven;
-        /* v 4 (sum.record 4, an aapd plan with an aa-size line) and v 3
-         * (sum.record 3, every other aapd plan): a plan only this release's
+        /* v 4 (sum.record 4, an aapd plan with an aa-size line or a carplay
+         * plan with a cp-size line) and v 3 (sum.record 3, every other aapd
+         * plan): a plan only this release's
          * library (v 3: the releases' since 0.14.20) applies whole, which no
          * earlier release reads. v 2: a plan made while the coding could
          * not be read, which releases before 0.14.19 must not arm: their
@@ -473,9 +475,11 @@ function result(name) {
 
 /* A plan's edits ([{name, va, stock, patched}]), redirects ([[from, to]]),
  * aa-size line ({file, build, setup, bye, impl, pool, state, idle, active,
- * reason}, null without one) and build-id, or { err }. */
+ * reason}, null without one), cp-size line ({file, build, info, connect,
+ * bye, busy, tail, reconf, get, set (each { va, bytes }), d, carplay,
+ * collector, possible}, null without one) and build-id, or { err }. */
 function parsePlan(text) {
-    var lines = text.split('\n'), edits = [], redirects = [], aaSize = null, id = null, ended = false;
+    var lines = text.split('\n'), edits = [], redirects = [], aaSize = null, cpSize = null, id = null, ended = false;
     if (lines.pop() !== '' || lines[0] !== 'wocplan 1') return { err: 'not a version 1 plan' };
     for (var i = 1; i < lines.length; i++) {
         var f = lines[i].split(' ');
@@ -486,10 +490,15 @@ function parsePlan(text) {
         else if (f[0] === 'aa-size' && f.length === 11 && !aaSize && f[1][0] === '/' && /^[0-9a-f]+$/.test(f[2]))
             aaSize = { file: f[1], build: f[2], setup: Number(f[3]), bye: Number(f[4]), impl: parseInt(f[5], 16), pool: parseInt(f[6], 16),
                        state: parseInt(f[7], 16), idle: Number(f[8]), active: Number(f[9]), reason: Number(f[10]) };
-        else if (f[0] === 'end' && f.length === 2 && Number(f[1]) === edits.length) ended = true;
+        else if (f[0] === 'cp-size' && f.length === 19 && !cpSize && f[1][0] === '/' && /^[0-9a-f]+$/.test(f[2])) {
+            var code = function (k) { return { va: parseInt(f[k], 16), bytes: f[k + 1] }; };
+            cpSize = { file: f[1], build: f[2], info: Number(f[3]), connect: Number(f[4]), bye: Number(f[5]), busy: parseInt(f[6], 16), tail: code(7),
+                       reconf: code(9), get: code(11), set: code(13), d: parseInt(f[15], 16), carplay: parseInt(f[16], 16), collector: parseInt(f[17], 16),
+                       possible: parseInt(f[18], 16) };
+        } else if (f[0] === 'end' && f.length === 2 && Number(f[1]) === edits.length) ended = true;
         else return { err: 'bad line ' + (i + 1) };
     }
-    return ended && id && edits.length ? { id: id, edits: edits, redirects: redirects, aaSize: aaSize } : { err: 'cut short' };
+    return ended && id && edits.length ? { id: id, edits: edits, redirects: redirects, aaSize: aaSize, cpSize: cpSize } : { err: 'cut short' };
 }
 
 /* Parses `systemctl show` properties for one unit into run identity and state. */

@@ -279,4 +279,5 @@ function find(im) {
     return { setup: su.slot, bye: by.slot, impl: sf.impl, pool: so.pool, state: so.state, idle: so.idle, active: act[0].imm };
 }
 
-module.exports = { locate: locate, CHECKS: CHECKS };
+/* the dynamic section and RTTI reading cinemo_cp_locate.js shares */
+module.exports = { locate: locate, CHECKS: CHECKS, rtti: { dynamic: dynamic, typeinfos: typeinfos, strings: strings, fnAt: fnAt, loads: loads } };

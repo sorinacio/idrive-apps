@@ -3,7 +3,9 @@
 # Copyright (C) 2026 Robert Nisipeanu
 # libwocpatch.so against a test program (target.c): all or nothing, only the
 # plan's program, the result file, the redirects; its guidance hooks against
-# stand-ins of the Cinemo SDK and vsomeip (guide.c, someip.cpp). Run by `make test-preload` in the unit's
+# stand-ins of the Cinemo SDK and vsomeip (guide.c, someip.cpp); its map
+# size hooks against stand-ins of Cinemo's Android Auto and CarPlay
+# libraries and of carplay's main loop (aasize.c, cpsize.c). Run by `make test-preload` in the unit's
 # toolchain image: preload_test.sh <libwocpatch.so> <target> <work dir>
 set -eu
 LIB=$1 BIN=$2 W=$3
@@ -363,11 +365,166 @@ done
 aplan "$W/p2a" "$(aaline)" "$(aaline)"
 astock "two aa-size lines" "$W/p2a" 'more than one aa-size line'
 
+# CarPlay's cluster geometry: the hook against the stand-ins of Cinemo's
+# CarPlay library (cinemo_cp.c), glib's main loop and Qt's
+# QCoreApplication::self (mainloop.c), driven by cpsize.c as carplay would;
+# only in the plan's program, only with its cp-size line.
+CPS=$D/cpsize
+cplib=$(buildid "$D/libcinemo-cp.so")
+cpv() { "$CPS" dump | awk -v k="$1" '$1 == k { print $2 " " $3 }'; }   # "<vaddr> <bytes>"
+TAILV=$(cpv tail) RECONFV=$(cpv reconf) GETV=$(cpv get) SETV=$(cpv set)
+mkdir -p "$W/cp"
+CMS=$W/cp/map-size
+cpline() { echo "cp-size $CMS ${1:-$cplib} 22 26 27 d ${2:-$TAILV} ${3:-$RECONFV} $GETV $SETV 20 20 108 190"; }
+cpplan() {   # cpplan <file> [line...]: cpsize's plan: Edit 4's four immediates to the default geometry, and the lines
+    f=$1; shift
+    { echo "wocplan 1"; echo "build-id $(buildid "$CPS")"
+      echo "edit res-mm $(cpv res-mm) 8a0000003d000000"; echo "edit res-px $(cpv res-px) 40040000e0010000"
+      echo "edit res-safe1 $(cpv res-safe1) 0000000008000000"; echo "edit res-safe2 $(cpv res-safe2) 7001000016024800"
+      for l in "$@"; do echo "$l"; done; echo "end 4"; } > "$f"
+}
+crun() {   # crun <plan> <step>...: cpsize's output; its stderr in $W/err
+    p=$1; shift
+    : > "$W/result"
+    WOC_PATCH_PLAN=$p WOC_PATCH_RESULT=$W/result LD_PRELOAD=$LIB "$CPS" "$CMS" "$@" 2> "$W/err"
+}
+csize() {   # csize <file> <seq> <w> <h> <mmw> <mmh> <safe> [<end>]: a map-size file, with Android Auto's lines too
+    printf 'wocsize 1\nseq %s\nowner test\nsize %s %s\ncp_mm %s %s\ncp_safe %s\naa_res 2\naa_stream 1280 720\nend %s\n' "$2" "$3" "$4" "$5" "$6" "$7" "${8:-$2}" > "$1"
+}
+cdef() { csize "$1" "${2:-1}" 1088 480 138 61 "8 368 534 72"; }
+cwide() { csize "$1" "${2:-2}" 1600 600 203 76 "12 460 786 90"; }
+DEFI="info 1088x480 138x61 8x368+534+72"
+WIDEI="info 1600x600 203x76 12x460+786+90"
+cpplan "$W/pc" "$(cpline)"
+cdef "$CMS"
+out=$(crun "$W/pc" print byes)
+[ "$out" = "start 0 hooked
+$DEFI kept 1 refused 0 pending 0
+byes 0 - null" ] && grep -q 'map size: on: .*carplay starts with 1088x480 at 138x61mm, safe 8x368 at 534,72 (file seq 1)' "$W/err" \
+    && ok "CarPlay: carplay's start hands Cinemo the file's geometry, the object hooked" || bad "cp start: '$out' $(cat "$W/err")"
+cwide "$CMS"
+out=$(crun "$W/pc" print)
+[ "$(echo "$out" | sed -n 2p)" = "$WIDEI kept 1 refused 0 pending 0" ] && ok "CarPlay: a file of another size at carplay's start: its start describes that one" || bad "cp start wide: '$out' $(cat "$W/err")"
+rm -f "$CMS"
+out=$(crun "$W/pc" print)
+[ "$(echo "$out" | sed -n 2p)" = "$DEFI kept 1 refused 0 pending 0" ] && grep -q "carplay starts with the plan's 1088x480" "$W/err" \
+    && ok "CarPlay: no file at carplay's start: the plan's geometry" || bad "cp start no file: '$out' $(cat "$W/err")"
+
+cdef "$CMS"; cwide "$W/cp/wide"
+out=$(crun "$W/pc" put "$W/cp/wide" loop 400 print byes)
+[ "$out" = "start 0 hooked
+$WIDEI kept 2 refused 0 pending 0
+byes 0 - null" ] && grep -q "CarPlay's cluster display follows $CMS (on carplay's main thread)" "$W/err" \
+    && grep -q "CarPlay's cluster display: 1600x600 at 203x76mm, safe 12x460 at 786,90 (was 1088x480 at 138x61mm, safe 8x368 at 534,72; file seq 2)" "$W/err" \
+    && grep -q 'carplay set up its info again: the phone.s next session takes the geometry' "$W/err" \
+    && ok "CarPlay: a new geometry with no session: carplay sets up its info again at once, on its main thread; nothing ended" || bad "cp idle: '$out' $(cat "$W/err")"
+cdef "$CMS"; cdef "$W/cp/seq" 7
+out=$(crun "$W/pc" put "$W/cp/seq" loop 400 print)
+[ "$(echo "$out" | sed -n 2p)" = "$DEFI kept 1 refused 0 pending 0" ] && ! grep -q "CarPlay's cluster display:" "$W/err" \
+    && ok "CarPlay: a file whose seq alone changed changes nothing" || bad "cp seq: '$out' $(cat "$W/err")"
+cdef "$CMS"; cwide "$W/cp/bad"; sed -i '/^cp_safe /d' "$W/cp/bad"
+out=$(crun "$W/pc" put "$W/cp/bad" loop 400 print)
+[ "$(echo "$out" | sed -n 2p)" = "$DEFI kept 1 refused 0 pending 0" ] && [ "$(grep -c 'no cp_safe: the cluster display keeps the geometry it has' "$W/err")" -eq 1 ] \
+    && ok "CarPlay: a file that is not whole changes nothing, said once" || bad "cp bad: '$out' $(cat "$W/err")"
+for b in "s/^size 1600 600$/size 1601 600/" "s/^cp_safe 12 460 786 90$/cp_safe 12 460 1590 90/" "s/^cp_mm 203 76$/cp_mm 0 76/" "s/^end 2$/end 3/"; do
+    cdef "$CMS"; cwide "$W/cp/bad"; sed -i "$b" "$W/cp/bad"
+    out=$(crun "$W/pc" put "$W/cp/bad" loop 300 print)
+    [ "$(echo "$out" | sed -n 2p)" = "$DEFI kept 1 refused 0 pending 0" ] && grep -q 'the cluster display keeps the geometry it has' "$W/err" \
+        && ok "CarPlay: a file not taken ($b) changes nothing" || bad "cp bad ($b): '$out' $(cat "$W/err")"
+done
+
+# A session running: the update waits for its end, and the session ends
+# when it took another geometry.
+cdef "$CMS"; cwide "$W/cp/wide"
+out=$(crun "$W/pc" connect phone-1 possible 0 put "$W/cp/wide" loop 400 print byes idle print)
+[ "$out" = "start 0 hooked
+$DEFI kept 1 refused 0 pending 1
+byes 1 phone-1 null
+$WIDEI kept 2 refused 0 pending 0" ] && grep -q 'the session running ended with Disconnect("phone-1")' "$W/err" \
+    && ok "CarPlay: a new geometry while a session runs: pending, the session ended with Disconnect(its service, NULL); carplay's end of it sets the info up again" \
+    || bad "cp session: '$out' $(cat "$W/err")"
+cwide "$CMS"; cwide "$W/cp/wide" 5
+out=$(crun "$W/pc" connect phone-1 possible 0 put "$W/cp/wide" loop 400 print byes)
+[ "$(echo "$out" | sed -n 2,3p)" = "$WIDEI kept 1 refused 0 pending 0
+byes 0 - null" ] && ok "CarPlay: a session that took the file's geometry is not ended" || bad "cp session same: '$out' $(cat "$W/err")"
+cdef "$CMS"; cwide "$W/cp/wide"
+out=$(crun "$W/pc" possible 0 put "$W/cp/wide" loop 400 print byes)
+[ "$(echo "$out" | sed -n 2,3p)" = "$DEFI kept 1 refused 0 pending 1
+byes 0 - null" ] && grep -q "the phone's service is not known" "$W/err" && ok "CarPlay: a session with no service known: pending, nothing ended, said" || bad "cp no service: '$out' $(cat "$W/err")"
+
+# A session initialising refuses the info (0xd): the update stays pending
+# and is looked at again.
+cdef "$CMS"; cwide "$W/cp/wide"
+out=$(crun "$W/pc" state 1 put "$W/cp/wide" loop 300 print state 0 loop 1000 print byes)
+[ "$out" = "start 0 hooked
+$DEFI kept 1 refused 1 pending 1
+$WIDEI kept 2 refused 1 pending 0
+byes 0 - null" ] && grep -q 'a session is initialising (SetInitialInfoResponse 0xd): the update is pending, looked at again' "$W/err" \
+    && ok "CarPlay: refused while a session initialises: pending again, handed over on a later look" || bad "cp busy: '$out' $(cat "$W/err")"
+cdef "$CMS"; cwide "$W/cp/wide"
+out=$(crun "$W/pc" connect phone-2 state 1 put "$W/cp/wide" loop 300 state 2 possible 0 loop 1000 print byes idle print)
+[ "$(echo "$out" | sed -n 2,4p)" = "$DEFI kept 1 refused 1 pending 1
+byes 1 phone-2 null
+$WIDEI kept 2 refused 1 pending 0" ] && ok "CarPlay: refused, then the session started with the old geometry: it is ended; its end sets the info up" \
+    || bad "cp busy then session: '$out' $(cat "$W/err")"
+# A connection coming up may have read the info before: looked at until it runs.
+cdef "$CMS"; cwide "$W/cp/wide"
+out=$(crun "$W/pc" connect phone-3 put "$W/cp/wide" loop 300 possible 0 loop 1000 print byes)
+[ "$(echo "$out" | sed -n 2,3p)" = "$WIDEI kept 2 refused 0 pending 0
+byes 1 phone-3 null" ] && ok "CarPlay: set up again while a connection came up: the session it started is ended" || bad "cp connecting: '$out' $(cat "$W/err")"
+
+# What does not check is left as it is.
+cstock() {   # cstock <name> <plan> <stderr pattern|-> <kept> [VAR=value]: nothing set up again, nothing ended
+    n=$1 p=$2 e=$3 k=$4; shift 4
+    cdef "$CMS"; cwide "$W/cp/wide"
+    out=$(env "$@" sh -c ': > "$0"; WOC_PATCH_PLAN=$1 WOC_PATCH_RESULT=$0 LD_PRELOAD=$2 "$3" "$4" connect phone-1 put "$5" loop 400 possible 0 loop 300 print byes 2> "$6"' \
+        "$W/result" "$p" "$LIB" "$CPS" "$CMS" "$W/cp/wide" "$W/err")
+    [ "$(echo "$out" | sed -n 2,3p)" = "$k kept 1 refused 0 pending 0
+byes 0 - null" ] && ! grep -q 'off the main thread' "$W/err" && { [ "$e" = - ] || grep -q "$e" "$W/err"; } \
+        && ok "CarPlay: $n: nothing set up again, nothing ended" || bad "cp $n: '$out' $(cat "$W/err")"
+}
+cstock "the main loop on another thread" "$W/pc" 'not carplay.s main thread' "$DEFI" WOC_TEST_LOOP=thread
+cpplan "$W/pcn"
+cstock "a plan without the cp-size line" "$W/pcn" - "$DEFI"
+grep -q 'map size' "$W/err" && bad "cp no line: said '$(cat "$W/err")'" || ok "CarPlay: a plan without the cp-size line says nothing of it"
+cpplan "$W/pcb" "$(cpline 0000000000000000000000000000000000000000)"
+cstock "another build of the library" "$W/pcb" 'not of the library build the plan was made for' "$DEFI"
+cstock "an object of another class" "$W/pc" 'its class is not CinemoCarPlay' "$DEFI" WOC_TEST_CP=other
+cstock "an Application of another class" "$W/pc" 'not a carplay::Application' "$DEFI" WOC_TEST_APP=other
+cpplan "$W/pct" "$(cpline "" "${TAILV% *} 488b442408644833042528000001")"
+cstock "a builder's tail that is not the plan's" "$W/pct" "off: the IC_HIGH builder's tail is not the plan's" "$DEFI"
+rb=${RECONFV#* }
+cpplan "$W/pcr" "$(cpline "" "" "${RECONFV% *} cc${rb#??}")"
+cstock "a reconfigureIfPossible that is not the plan's" "$W/pcr" "off: reconfigureIfPossible is not the plan's" "$DEFI"
+STOCKI="info 1920x900 234x110 612x526+514+192"   # the builder's own geometry: no plan applied
+cpplan "$W/pcu" "$(cpline)"; sed -i 's/^edit res-px \([0-9a-f]*\) [0-9a-f]* /edit res-px \1 0000000000000000 /' "$W/pcu"
+cstock "the plan's edits not applied" "$W/pcu" 'not applied' "$STOCKI"
+cpplan "$W/pco" "$(cpline)"; sed -i "s/^build-id .*/build-id $(buildid "$BIN")/" "$W/pco"
+cstock "another program's plan" "$W/pco" - "$STOCKI"
+cstock "no plan" "$W/none" - "$STOCKI"
+CODE="$TAILV $RECONFV $GETV $SETV"
+cbad() {   # cbad <what> <line>: a plan with that line refused whole
+    cpplan "$W/pcl" "$2"
+    cstock "a bad cp-size line ($1)" "$W/pcl" 'bad cp-size line' "$STOCKI"
+}
+cbad "a relative file" "cp-size map-size $cplib 22 26 27 d $CODE 20 20 108 190"
+cbad "a folder" "cp-size $CMS/ $cplib 22 26 27 d $CODE 20 20 108 190"
+cbad "a build-id not hex" "cp-size $CMS xyz 22 26 27 d $CODE 20 20 108 190"
+cbad "two slots the same" "cp-size $CMS $cplib 22 22 27 d $CODE 20 20 108 190"
+cbad "a slot past 255" "cp-size $CMS $cplib 256 26 27 d $CODE 20 20 108 190"
+cbad "a busy code of 0" "cp-size $CMS $cplib 22 26 27 0 $CODE 20 20 108 190"
+cbad "a tail of 6 bytes" "cp-size $CMS $cplib 22 26 27 d ${TAILV% *} 488b44240864 $RECONFV $GETV $SETV 20 20 108 190"
+cbad "a pointer not 8-aligned" "cp-size $CMS $cplib 22 26 27 d $CODE 24 20 108 190"
+cbad "a field missing" "cp-size $CMS $cplib 22 26 27 d $CODE 20 20 108"
+cbad "a field too many" "cp-size $CMS $cplib 22 26 27 d $CODE 20 20 108 190 1"
+cpplan "$W/pc2" "$(cpline)" "$(cpline)"
+cstock "two cp-size lines" "$W/pc2" 'more than one cp-size line' "$STOCKI"
+
 # Only the linker's own symbols (_init, _fini, the section bounds), the
-# open functions the redirects take and the three the hooks take.
+# open functions the redirects take and the four the hooks take.
 OPENS='open|open64|openat|openat64|__open_2|__open64_2|__openat_2|__openat64_2|fopen|fopen64|freopen|freopen64'
-HOOKS='CinemoCreateIAP|CinemoCreateAndroidAuto|_ZN10vsomeip_v316application_impl4sendESt10shared_ptrINS_7messageEE'
+HOOKS='CinemoCreateIAP|CinemoCreateAndroidAuto|CinemoCreateCarPlay|_ZN10vsomeip_v316application_impl4sendESt10shared_ptrINS_7messageEE'
 nm -D --defined-only "$LIB" | grep -v -E " (__bss_start|_edata|_end|_init|_fini|$OPENS|$HOOKS)\$" | grep -q . && bad "exports: $(nm -D --defined-only "$LIB")" || ok "exports the open functions and the hooks only"
-[ "$(nm -D --defined-only "$LIB" | grep -c -E " T ($HOOKS)\$")" -eq 3 ] && ok "exports the three hooks" || bad "hooks: $(nm -D --defined-only "$LIB")"
+[ "$(nm -D --defined-only "$LIB" | grep -c -E " T ($HOOKS)\$")" -eq 4 ] && ok "exports the four hooks" || bad "hooks: $(nm -D --defined-only "$LIB")"
 [ "$(nm -D --defined-only "$LIB" | grep -c -E " T ($OPENS)\$")" -eq 12 ] && ok "exports each open function" || bad "open functions: $(nm -D --defined-only "$LIB")"
 [ $fails -eq 0 ] && echo "preload_test: all passed" || { echo "preload_test: $fails failed"; exit 1; }

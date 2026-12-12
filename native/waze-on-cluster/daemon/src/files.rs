@@ -642,7 +642,8 @@ fn plan_edits(text: &str) -> Option<Vec<Edit>> {
     if lines.pop() != Some("") || lines.first() != Some(&"wocplan 1") {
         return None;
     }
-    let (mut ended, mut id, mut edits, mut aa) = (false, false, Vec::new(), false);
+    let (mut ended, mut id, mut edits, mut aa, mut cp) = (false, false, Vec::new(), false, false);
+    let hex = |s: &str| !s.is_empty() && s.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'));
     for l in &lines[1..] {
         let f: Vec<&str> = l.split(' ').collect();
         if ended {
@@ -652,7 +653,8 @@ fn plan_edits(text: &str) -> Option<Vec<Edit>> {
             ("build-id", 2) => id = !f[1].is_empty(),
             ("edit", 5) => edits.push(Edit { va: parse_hex(f[2]), stock: from_hex(f[3]), patched: from_hex(f[4]) }),
             ("redirect", 3) if f[1].starts_with('/') && f[2].starts_with('/') => {}
-            ("aa-size", 11) if !aa && f[1].starts_with('/') && !f[2].is_empty() && f[2].bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) => aa = true,
+            ("aa-size", 11) if !aa && f[1].starts_with('/') && hex(f[2]) => aa = true,
+            ("cp-size", 19) if !cp && f[1].starts_with('/') && hex(f[2]) => cp = true,
             ("end", 2) => {
                 if js_number_of(f[1]) != edits.len() as f64 {
                     return None;
@@ -750,6 +752,22 @@ mod tests {
             format!("{}aa-size map-size 523deb44 5 15 88 310 3d0 1 4 1\nend 1\n", head),
             format!("{}aa-size /run/woc-preload/map-size 52xx 5 15 88 310 3d0 1 4 1\nend 1\n", head),
             format!("{}aa-size /run/woc-preload/map-size 523deb44 5 15 88 310 3d0 1 4\nend 1\n", head),
+        ] {
+            assert!(plan_edits(&bad).is_none(), "{}", bad);
+        }
+    }
+
+    #[test]
+    fn a_plan_takes_one_cp_size_line_as_inmem_js_does() {
+        let head = "wocplan 1\nbuild-id 5de621\nedit res-mm 20ca32 ea0000006e000000 8a0000003d000000\n";
+        let fns = "85f30 5553 205190 4883 2051d0 4883";
+        let cp = format!("cp-size /run/woc-preload/map-size 7eaabb0f 22 26 27 d 20ca80 488b442408644833042528000000 {} 20 20 108 190\n", fns);
+        assert_eq!(plan_edits(&format!("{}{}end 1\n", head, cp)).map(|e| e.len()), Some(1));
+        for bad in [
+            format!("{}{}{}end 1\n", head, cp, cp),
+            format!("{}{}end 1\n", head, cp.replace("/run/woc-preload/map-size", "map-size")),
+            format!("{}{}end 1\n", head, cp.replace("7eaabb0f", "7eXX")),
+            format!("{}{}end 1\n", head, cp.replace(" 190\n", "\n")),
         ] {
             assert!(plan_edits(&bad).is_none(), "{}", bad);
         }
