@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.2
+
 - RSA signatures on the head unit's node 8 (no BigInt) go through OpenSSL: about 5 ms instead of 4 s for a 1024-bit key (29 s at 2048 bits), so the L3 key follows its seed well inside the diagnostic session's time. A self-test against the old code decides at the first signature; the old code answers when OpenSSL fails.
 
 ## 0.1.1
