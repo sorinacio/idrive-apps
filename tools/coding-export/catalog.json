@@ -2,20 +2,10 @@
   "schema": 2,
   "entries": [
     {
-      "id": "comfort_close_key",
-      "title": "Comfort close windows (key)",
-      "category": "Comfort",
-      "module": "BDC_BODY",
-      "param": "FH_KOMFORTSCHLIESSUNG_FB",
-      "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "aktiv" } ],
-      "note": "Hold the lock button on the key: the windows close.",
-      "tested": true
-    },
-    {
       "id": "turn_signal_default",
       "title": "Comfort turn signal (default for new profiles)",
       "category": "Lights",
-      "module": "BDC_BODY",
+      "module": "BDC_BODY3",
       "param": "PIA_DEFAULT_TIPPBLINKEN_AB_2018",
       "options": [
         { "label": "1 flash", "fdl": "Einfachblinken" },
@@ -23,7 +13,8 @@
         { "label": "5 flashes", "fdl": "Fuenffachblinken" }
       ],
       "note": "Applies to a profile that has no setting of its own; the iDrive menu writes the profile's.",
-      "tested": true
+      "safety": "Exterior lighting is regulated (UN R48): make sure the result is legal where the car is driven.",
+      "tested": false
     },
     {
       "id": "five_flash_menu",
@@ -32,8 +23,834 @@
       "module": "HU_MGU",
       "param": "5_FACH_TIPPBLINKEN",
       "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "aktiv" } ],
-      "note": "Lets the lights menu choose 5 flashes.",
+      "note": "Lets the lights menu choose 5 flashes. HU_MGU may refuse coding from the head unit itself.",
+      "safety": "Exterior lighting is regulated (UN R48): make sure the result is legal where the car is driven.",
+      "tested": false
+    },
+    {
+      "id": "nsw_aus_bei_fl",
+      "title": "Fog lights off with high beam",
+      "category": "Lights",
+      "module": "BDC_BODY3",
+      "param": "NSW_AUS_BEI_FL",
+      "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "aktiv" } ],
+      "note": "On: the front fog lights switch off when the high beam comes on.",
+      "safety": "Exterior lighting is regulated (UN R48): make sure the result is legal where the car is driven.",
+      "tested": false
+    },
+    {
+      "id": "nsw_ein_auf_lds_stl",
+      "title": "Fog lights with parking lights",
+      "category": "Lights",
+      "module": "BDC_BODY3",
+      "param": "NSW_EIN_AUF_LDS_STL",
+      "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "aktiv" } ],
+      "note": "On: the fog lights can be switched on with the parking lights alone.",
+      "safety": "Exterior lighting is regulated (UN R48): make sure the result is legal where the car is driven.",
+      "tested": false
+    },
+    {
+      "id": "wl_abhaengig_von_dunkelheit",
+      "title": "Welcome Light in darkness only",
+      "category": "Lights",
+      "module": "BDC_BODY3",
+      "param": "WL_ABHAENGIG_VON_DUNKELHEIT",
+      "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "aktiv" } ],
+      "note": "On: the welcome light comes on only when it is dark.",
+      "safety": "Exterior lighting is regulated (UN R48): make sure the result is legal where the car is driven.",
+      "tested": false
+    },
+    {
+      "id": "wb_gb_enable",
+      "title": "Hazard warning signal after emergency braking",
+      "category": "Lights",
+      "module": "BDC_BODY3",
+      "param": "WB_GB_ENABLE",
+      "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "aktiv" } ],
+      "note": "On: the hazard warning lights flash by themselves after an emergency braking.",
+      "safety": "Emergency signalling is regulated (UN R48): make sure the result is legal where the car is driven.",
+      "tested": false
+    },
+    {
+      "id": "rain_light_sensor_sensitivity",
+      "title": "Rain-light-sensor sensitivity",
+      "category": "Lights",
+      "module": "BDC_BODY3",
+      "param": "RLS_DEF_FLC_SCHWELLWERT_SATZ",
+      "options": [
+        { "label": "Insensitive", "fdl": "unempfindlich" },
+        { "label": "Normal", "fdl": "normal" },
+        { "label": "Sensitive", "fdl": "empfindlich" },
+        { "label": "Very sensitive", "fdl": "sehr_empfindlich" }
+      ],
+      "note": "How early the rain-light sensor switches the automatic lights and wipers on.",
+      "safety": "Exterior lighting is regulated (UN R48): make sure the result is legal where the car is driven.",
+      "tested": false
+    },
+    {
+      "id": "comfort_close_key",
+      "title": "Comfort close windows (key)",
+      "category": "Comfort & access",
+      "module": "BDC_BODY3",
+      "param": "FH_KOMFORTSCHLIESSUNG_FB",
+      "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "aktiv" } ],
+      "note": "Hold the lock button on the key: the windows close.",
       "tested": true
+    },
+    {
+      "id": "disable_open_lid_at_not_unlocked",
+      "title": "Open tailgate after unlock only",
+      "category": "Comfort & access",
+      "module": "BDC_BODY3",
+      "param": "VAM_DISABLE_OPEN_LID_AT_NOT_UNLOCKED",
+      "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "aktiv" } ],
+      "note": "On: the tailgate opens only after the car is unlocked with the key.",
+      "tested": false
+    },
+    {
+      "id": "door_lock_after_driving_away",
+      "title": "Lock after pulling away",
+      "category": "Comfort & access",
+      "module": "HU_MGU",
+      "param": "DOOR_LOCK_AFTER_DRIVING_AWAY",
+      "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "aktiv" } ],
+      "note": "Shows the iDrive option that locks the doors after pulling away. HU_MGU may refuse coding from the head unit itself.",
+      "tested": false
+    },
+    {
+      "id": "ac_an_mit_ul",
+      "title": "AC on in air recirculation mode",
+      "category": "Comfort & access",
+      "module": "IHKA",
+      "param": "AC_AN_MIT_UL",
+      "options": [ { "label": "Off", "fdl": "NICHT_AKTIV" }, { "label": "On", "fdl": "AKTIV" } ],
+      "note": "On: the air conditioning switches on with air recirculation.",
+      "tested": false
+    },
+    {
+      "id": "memory_umluft",
+      "title": "Air circulation setting memory",
+      "category": "Comfort & access",
+      "module": "IHKA",
+      "param": "MEMORY_UMLUFT",
+      "options": [ { "label": "Off", "fdl": "NICHT_AKTIV" }, { "label": "On", "fdl": "AKTIV" } ],
+      "note": "On: the last air recirculation setting is restored at the next start.",
+      "tested": false
+    },
+    {
+      "id": "last_fct_auto_man",
+      "title": "Apply AUTO settings to manual mode",
+      "category": "Comfort & access",
+      "module": "IHKA",
+      "param": "LAST_FCT_AUTO_MAN",
+      "options": [ { "label": "Off", "fdl": "NICHT_AKTIV" }, { "label": "On", "fdl": "AKTIV" } ],
+      "note": "On: the AUTO settings stay when switching from AUTO to manual.",
+      "tested": false
+    },
+    {
+      "id": "auto_seat_heating_2_2",
+      "title": "Seat heating automatic activation (2 of 2)",
+      "category": "Comfort & access",
+      "module": "BDC_BODY3",
+      "param": "IKF_ENABLE",
+      "options": [
+        { "label": "Off", "fdl": "nicht_aktiv" },
+        { "label": "Driver's seat", "fdl": "IKF_FA" },
+        { "label": "Front seats", "fdl": "IKF_FA_BF" },
+        { "label": "All seats", "fdl": "IKF_ALLE_SITZE" }
+      ],
+      "note": "Which seats heat by themselves below a set outside temperature; set together with the head unit's AKT_AUTO_SITZE_FRONT and AKT_AUTO_SITZE_FOND.",
+      "tested": false
+    },
+    {
+      "id": "auto_seat_heating_front_1_2",
+      "title": "Seat heating front automatic activation (1 of 2)",
+      "category": "Comfort & access",
+      "module": "HU_MGU",
+      "param": "AKT_AUTO_SITZE_FRONT",
+      "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "heizung" } ],
+      "note": "Shows the iDrive setting for automatic front seat heating; set together with the BDC's IKF_ENABLE. HU_MGU may refuse coding from the head unit itself.",
+      "tested": false
+    },
+    {
+      "id": "auto_seat_heating_rear_1_2",
+      "title": "Seat heating rear automatic activation (1 of 2)",
+      "category": "Comfort & access",
+      "module": "HU_MGU",
+      "param": "AKT_AUTO_SITZE_FOND",
+      "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "heizung" } ],
+      "note": "Shows the iDrive setting for automatic rear seat heating; set together with the BDC's IKF_ENABLE. HU_MGU may refuse coding from the head unit itself.",
+      "tested": false
+    },
+    {
+      "id": "auto_heated_steering_wheel_1_2",
+      "title": "Steering wheel heating automatic activation (1 of 2)",
+      "category": "Comfort & access",
+      "module": "HU_MGU",
+      "param": "AKT_AUTO_LENKRADHEIZUNG",
+      "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "aktiv" } ],
+      "note": "Shows the iDrive setting for automatic steering wheel heating; set together with the BDC's LHZ_CCM_IKF. HU_MGU may refuse coding from the head unit itself.",
+      "tested": false
+    },
+    {
+      "id": "auto_heated_steering_wheel_2_2",
+      "title": "Steering wheel heating automatic activation (2 of 2)",
+      "category": "Comfort & access",
+      "module": "BDC_BODY3",
+      "param": "LHZ_CCM_IKF",
+      "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "aktiv" } ],
+      "note": "Lets the steering wheel heating switch on by itself below a set outside temperature; set together with the head unit's AKT_AUTO_LENKRADHEIZUNG.",
+      "tested": false
+    },
+    {
+      "id": "nachlaufzeit_lenkradheizung",
+      "title": "Steering wheel heating memory",
+      "category": "Comfort & access",
+      "module": "BDC_BODY3",
+      "param": "NACHLAUFZEIT_LENKRADHEIZUNG",
+      "options": [
+        { "label": "Do not save", "fdl": "0_min" },
+        { "label": "15 minutes", "fdl": "15_min" },
+        { "label": "24 hours", "fdl": "24_hours" },
+        { "label": "Unlimited", "fdl": "always" }
+      ],
+      "note": "How long the steering wheel heating setting is kept for the next start.",
+      "tested": false
+    },
+    {
+      "id": "temp_sitz_stufe_1_front",
+      "title": "Front seats temperature level 1",
+      "category": "Comfort & access",
+      "module": "BDC_BODY3",
+      "param": "TEMP_SITZ_STUFE_1_FRONT",
+      "options": [
+        { "label": "30 °C", "fdl": "30_grad" },
+        { "label": "31 °C", "fdl": "31_grad" },
+        { "label": "32 °C", "fdl": "32_grad" },
+        { "label": "33 °C", "fdl": "33_grad" },
+        { "label": "34 °C", "fdl": "34_grad" },
+        { "label": "35 °C", "fdl": "35_grad" }
+      ],
+      "note": "The front seat cushions' level 1 heating temperature.",
+      "safety": "Too high seat heating temperatures can cause burns, above all to people who feel heat less.",
+      "tested": false
+    },
+    {
+      "id": "temp_sitz_stufe_2_front",
+      "title": "Front seats temperature level 2",
+      "category": "Comfort & access",
+      "module": "BDC_BODY3",
+      "param": "TEMP_SITZ_STUFE_2_FRONT",
+      "options": [
+        { "label": "35 °C", "fdl": "35_grad" },
+        { "label": "36 °C", "fdl": "36_grad" },
+        { "label": "37 °C", "fdl": "37_grad" },
+        { "label": "38 °C", "fdl": "38_grad" },
+        { "label": "39 °C", "fdl": "39_grad" },
+        { "label": "40 °C", "fdl": "40_grad" }
+      ],
+      "note": "The front seat cushions' level 2 heating temperature.",
+      "safety": "Too high seat heating temperatures can cause burns, above all to people who feel heat less.",
+      "tested": false
+    },
+    {
+      "id": "temp_sitz_stufe_3_front",
+      "title": "Front seats temperature level 3",
+      "category": "Comfort & access",
+      "module": "BDC_BODY3",
+      "param": "TEMP_SITZ_STUFE_3_FRONT",
+      "options": [
+        { "label": "41 °C", "fdl": "41_grad" },
+        { "label": "42 °C", "fdl": "42_grad" },
+        { "label": "43 °C", "fdl": "43_grad" },
+        { "label": "44 °C", "fdl": "44_grad" },
+        { "label": "45 °C", "fdl": "45_grad" },
+        { "label": "46 °C", "fdl": "46_grad" },
+        { "label": "47 °C", "fdl": "47_grad" },
+        { "label": "48 °C", "fdl": "48_grad" },
+        { "label": "49 °C", "fdl": "49_grad" },
+        { "label": "50 °C", "fdl": "50_grad" }
+      ],
+      "note": "The front seat cushions' level 3 heating temperature.",
+      "safety": "Too high seat heating temperatures can cause burns, above all to people who feel heat less.",
+      "tested": false
+    },
+    {
+      "id": "temp_lehne_stufe_1_front",
+      "title": "Front backrests temperature level 1",
+      "category": "Comfort & access",
+      "module": "BDC_BODY3",
+      "param": "TEMP_LEHNE_STUFE_1_FRONT",
+      "options": [ { "label": "32 °C", "fdl": "32_grad" }, { "label": "35 °C", "fdl": "35_grad" } ],
+      "note": "The front backrests' level 1 heating temperature.",
+      "safety": "Too high seat heating temperatures can cause burns, above all to people who feel heat less.",
+      "tested": false
+    },
+    {
+      "id": "temp_lehne_stufe_2_front",
+      "title": "Front backrests temperature level 2",
+      "category": "Comfort & access",
+      "module": "BDC_BODY3",
+      "param": "TEMP_LEHNE_STUFE_2_FRONT",
+      "options": [ { "label": "37 °C", "fdl": "37_grad" }, { "label": "41 °C", "fdl": "41_grad" } ],
+      "note": "The front backrests' level 2 heating temperature.",
+      "safety": "Too high seat heating temperatures can cause burns, above all to people who feel heat less.",
+      "tested": false
+    },
+    {
+      "id": "temp_lehne_stufe_3_front",
+      "title": "Front backrests temperature level 3",
+      "category": "Comfort & access",
+      "module": "BDC_BODY3",
+      "param": "TEMP_LEHNE_STUFE_3_FRONT",
+      "options": [ { "label": "45 °C", "fdl": "45_grad" }, { "label": "47 °C", "fdl": "47_grad" } ],
+      "note": "The front backrests' level 3 heating temperature.",
+      "safety": "Too high seat heating temperatures can cause burns, above all to people who feel heat less.",
+      "tested": false
+    },
+    {
+      "id": "temp_sitz_stufe_1_fond",
+      "title": "Rear seats temperature level 1",
+      "category": "Comfort & access",
+      "module": "BDC_BODY3",
+      "param": "TEMP_SITZ_STUFE_1_FOND",
+      "options": [
+        { "label": "30 °C", "fdl": "30_grad" },
+        { "label": "31 °C", "fdl": "31_grad" },
+        { "label": "32 °C", "fdl": "32_grad" },
+        { "label": "34 °C", "fdl": "34_grad" },
+        { "label": "35 °C", "fdl": "35_grad" },
+        { "label": "36 °C", "fdl": "36_grad" }
+      ],
+      "note": "The rear seat cushions' level 1 heating temperature.",
+      "safety": "Too high seat heating temperatures can cause burns, above all to people who feel heat less.",
+      "tested": false
+    },
+    {
+      "id": "temp_sitz_stufe_2_fond",
+      "title": "Rear seats temperature level 2",
+      "category": "Comfort & access",
+      "module": "BDC_BODY3",
+      "param": "TEMP_SITZ_STUFE_2_FOND",
+      "options": [
+        { "label": "35 °C", "fdl": "35_grad" },
+        { "label": "36 °C", "fdl": "36_grad" },
+        { "label": "37 °C", "fdl": "37_grad" },
+        { "label": "38 °C", "fdl": "38_grad" },
+        { "label": "39 °C", "fdl": "39_grad" },
+        { "label": "40 °C", "fdl": "40_grad" }
+      ],
+      "note": "The rear seat cushions' level 2 heating temperature.",
+      "safety": "Too high seat heating temperatures can cause burns, above all to people who feel heat less.",
+      "tested": false
+    },
+    {
+      "id": "temp_sitz_stufe_3_fond",
+      "title": "Rear seats temperature level 3",
+      "category": "Comfort & access",
+      "module": "BDC_BODY3",
+      "param": "TEMP_SITZ_STUFE_3_FOND",
+      "options": [
+        { "label": "41 °C", "fdl": "41_grad" },
+        { "label": "43 °C", "fdl": "43_grad" },
+        { "label": "44 °C", "fdl": "44_grad" },
+        { "label": "45 °C", "fdl": "45_grad" },
+        { "label": "46 °C", "fdl": "46_grad" },
+        { "label": "47 °C", "fdl": "47_grad" },
+        { "label": "48 °C", "fdl": "48_grad" },
+        { "label": "49 °C", "fdl": "49_grad" }
+      ],
+      "note": "The rear seat cushions' level 3 heating temperature.",
+      "safety": "Too high seat heating temperatures can cause burns, above all to people who feel heat less.",
+      "tested": false
+    },
+    {
+      "id": "temp_lehne_stufe_1_fond",
+      "title": "Rear backrests temperature level 1",
+      "category": "Comfort & access",
+      "module": "BDC_BODY3",
+      "param": "TEMP_LEHNE_STUFE_1_FOND",
+      "options": [ { "label": "30 °C", "fdl": "30_grad" }, { "label": "32 °C", "fdl": "32_grad" } ],
+      "note": "The rear backrests' level 1 heating temperature.",
+      "safety": "Too high seat heating temperatures can cause burns, above all to people who feel heat less.",
+      "tested": false
+    },
+    {
+      "id": "temp_lehne_stufe_2_fond",
+      "title": "Rear backrests temperature level 2",
+      "category": "Comfort & access",
+      "module": "BDC_BODY3",
+      "param": "TEMP_LEHNE_STUFE_2_FOND",
+      "options": [ { "label": "37 °C", "fdl": "37_grad" }, { "label": "41 °C", "fdl": "41_grad" } ],
+      "note": "The rear backrests' level 2 heating temperature.",
+      "safety": "Too high seat heating temperatures can cause burns, above all to people who feel heat less.",
+      "tested": false
+    },
+    {
+      "id": "temp_lehne_stufe_3_fond",
+      "title": "Rear backrests temperature level 3",
+      "category": "Comfort & access",
+      "module": "BDC_BODY3",
+      "param": "TEMP_LEHNE_STUFE_3_FOND",
+      "options": [ { "label": "45 °C", "fdl": "45_grad" }, { "label": "47 °C", "fdl": "47_grad" } ],
+      "note": "The rear backrests' level 3 heating temperature.",
+      "safety": "Too high seat heating temperatures can cause burns, above all to people who feel heat less.",
+      "tested": false
+    },
+    {
+      "id": "fh_tuerauf_stop_maut",
+      "title": "Window lifter interruption when opening a door",
+      "category": "Windows & mirrors",
+      "module": "BDC_BODY3",
+      "param": "FH_TUERAUF_STOP_MAUT",
+      "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "aktiv" } ],
+      "note": "On: a moving window stops when a door is opened.",
+      "safety": "With Off a closing window keeps moving when a door opens: mind hands and fingers.",
+      "tested": false
+    },
+    {
+      "id": "asp_bordsteinautomatik",
+      "title": "Automatic mirror tilt",
+      "category": "Windows & mirrors",
+      "module": "BDC_BODY3",
+      "param": "ASP_BORDSTEINAUTOMATIK",
+      "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "aktiv" } ],
+      "note": "On: the passenger mirror tilts down in reverse gear (mirror switch on the driver's side).",
+      "tested": false
+    },
+    {
+      "id": "asp_bordsteinautomatik_delta",
+      "title": "Automatic mirror tilt value",
+      "category": "Windows & mirrors",
+      "module": "BDC_BODY3",
+      "param": "ASP_BORDSTEINAUTOMATIK_DELTA",
+      "options": [
+        { "label": "59%", "hex": "3B" },
+        { "label": "70%", "hex": "46" },
+        { "label": "80%", "hex": "50" },
+        { "label": "90%", "hex": "5A" }
+      ],
+      "note": "How far the passenger mirror tilts down in reverse gear.",
+      "tested": false
+    },
+    {
+      "id": "asp_beiklappen_bei_komfortschliessen",
+      "title": "Fold mirrors with convenient closing",
+      "category": "Windows & mirrors",
+      "module": "BDC_BODY3",
+      "param": "ASP_BEIKLAPPEN_BEI_KOMFORTSCHLIESSEN",
+      "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "aktiv" } ],
+      "note": "On: power folding mirrors fold in with convenient closing.",
+      "tested": false
+    },
+    {
+      "id": "asp_ausklappen_nach_komfortschliessen",
+      "title": "Unfold mirrors with convenient opening",
+      "category": "Windows & mirrors",
+      "module": "BDC_BODY3",
+      "param": "ASP_AUSKLAPPEN_NACH_KOMFORTSCHLIESSEN",
+      "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "aktiv" } ],
+      "note": "On: power folding mirrors fold out with convenient opening.",
+      "tested": false
+    },
+    {
+      "id": "startup_emblem",
+      "title": "Start animation",
+      "category": "Display & iDrive",
+      "module": "HU_MGU",
+      "param": "STARTUP_EMBLEM",
+      "options": [
+        { "label": "BMW", "fdl": "bmw" },
+        { "label": "M", "fdl": "bmw_m" },
+        { "label": "BMW i", "fdl": "bmw_i" },
+        { "label": "ALPINA", "fdl": "alpina" },
+        { "label": "Rolls-Royce", "fdl": "rr" },
+        { "label": "MINI", "fdl": "mini" },
+        { "label": "MINI John Cooper Works", "fdl": "mini_jcw" }
+      ],
+      "note": "The animation the iDrive shows when it starts (not at every start). HU_MGU may refuse coding from the head unit itself.",
+      "tested": false
+    },
+    {
+      "id": "rdc_druck_temp",
+      "title": "Tire pressure control",
+      "category": "Display & iDrive",
+      "module": "HU_MGU",
+      "param": "RDC_DRUCK_TEMP",
+      "options": [
+        { "label": "Off", "fdl": "nicht_aktiv" },
+        { "label": "Pressure only", "fdl": "druck" },
+        { "label": "Pressure and temperature", "fdl": "druck_und_temperatur" }
+      ],
+      "note": "What the iDrive tire pressure page shows; the temperature needs sensors that send it. HU_MGU may refuse coding from the head unit itself.",
+      "safety": "Tire pressure monitoring is a legal requirement in many countries; keep it on unless you know the car still warns.",
+      "tested": false
+    },
+    {
+      "id": "volume_popup_display",
+      "title": "Volume popup",
+      "category": "Display & iDrive",
+      "module": "HU_MGU",
+      "param": "VOLUME_POPUP_DISPLAY",
+      "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "aktiv" } ],
+      "note": "Shows the volume bar when the volume changes. HU_MGU may refuse coding from the head unit itself.",
+      "tested": false
+    },
+    {
+      "id": "xview",
+      "title": "xView display",
+      "category": "Display & iDrive",
+      "module": "HU_MGU",
+      "param": "X_VIEW",
+      "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "aktiv" } ],
+      "note": "Shows the xView page in iDrive: tilt, roll and the xDrive power distribution. HU_MGU may refuse coding from the head unit itself.",
+      "tested": false
+    },
+    {
+      "id": "g_meter_max_value",
+      "title": "G-Meter maximum value",
+      "category": "Display & iDrive",
+      "module": "HU_MGU",
+      "param": "G_METER_MAX_VAL",
+      "options": [
+        { "label": "0.8 g", "fdl": "0.8" },
+        { "label": "0.9 g", "fdl": "0.9" },
+        { "label": "1.0 g", "fdl": "1.0" },
+        { "label": "1.2 g", "fdl": "1.2" },
+        { "label": "1.5 g", "fdl": "1.5" },
+        { "label": "1.8 g", "fdl": "1.8" },
+        { "label": "2.0 g", "fdl": "2.0" }
+      ],
+      "note": "The top of the G-meter's scale. HU_MGU may refuse coding from the head unit itself.",
+      "tested": false
+    },
+    {
+      "id": "legal_disclaimer",
+      "title": "Warning at startup",
+      "category": "Display & iDrive",
+      "module": "HU_MGU",
+      "param": "LEGAL_DISCLAIMER_TIME",
+      "options": [ { "label": "Off", "fdl": "kein_ld" }, { "label": "On", "fdl": "ld_mit_timeout" } ],
+      "note": "The legal notice the iDrive shows when it starts. HU_MGU may refuse coding from the head unit itself.",
+      "tested": false
+    },
+    {
+      "id": "legal_disclaimer_cam",
+      "title": "Camera warning",
+      "category": "Display & iDrive",
+      "module": "HU_MGU",
+      "param": "MACRO_CAM_LEGALDISCLAIMER",
+      "options": [ { "label": "Off", "fdl": "kein_ld" }, { "label": "On", "fdl": "ld_mit_timeout" } ],
+      "note": "The notice shown with the camera views. HU_MGU may refuse coding from the head unit itself.",
+      "safety": "The camera view does not show everything around the car; keep looking around.",
+      "tested": false
+    },
+    {
+      "id": "legal_disclaimer_nightvision",
+      "title": "Night vision warning",
+      "category": "Display & iDrive",
+      "module": "HU_MGU",
+      "param": "MACRO_NIVICAM_LDISCLAIMER",
+      "options": [ { "label": "Off", "fdl": "kein_ld" }, { "label": "On", "fdl": "ld_mit_timeout" } ],
+      "note": "The notice shown with the night vision camera. HU_MGU may refuse coding from the head unit itself.",
+      "safety": "Night vision does not show every hazard; keep watching the road.",
+      "tested": false
+    },
+    {
+      "id": "speedlock_freischaltmenu",
+      "title": "Video in motion",
+      "category": "Display & iDrive",
+      "module": "HU_MGU",
+      "param": "SPEEDLOCK_FREISCHALTMENU",
+      "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "aktiv" } ],
+      "note": "Allows video while driving (iDrive may ask for a button sequence after coding); set together with VIDEO_SPEEDLOCK_CONDITION. HU_MGU may refuse coding from the head unit itself.",
+      "safety": "Watching video while driving is illegal in many countries; for passengers only",
+      "tested": false
+    },
+    {
+      "id": "video_speedlock_condition",
+      "title": "Video in motion: condition",
+      "category": "Display & iDrive",
+      "module": "HU_MGU",
+      "param": "VIDEO_SPEEDLOCK_CONDITION",
+      "options": [
+        { "label": "Only with handbrake on", "fdl": "handbrake" },
+        { "label": "No condition", "fdl": "none" }
+      ],
+      "note": "When video may play while the car moves; set together with SPEEDLOCK_FREISCHALTMENU. HU_MGU may refuse coding from the head unit itself.",
+      "safety": "Watching video while driving is illegal in many countries; for passengers only",
+      "tested": false
+    },
+    {
+      "id": "assisted_driving_view_1",
+      "title": "Assisted Driving View (1 of 4)",
+      "category": "Display & iDrive",
+      "module": "DKOMBI4",
+      "param": "CB_FZG_UMGEBUNG_FAS",
+      "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "aktiv" } ],
+      "note": "Part of the cluster's Assisted Driving View (needs Active Cruise Control); set together with CB_PRESELECT_NAVI_ANSICHT_FZG_UMGEBUNG, SICHT_ABSICHT_ENABLE and PIA_FZG_UMGEBUNG_FAS.",
+      "safety": "Driver assistance display: it shows what the assistance systems see and does not replace watching the road.",
+      "tested": false
+    },
+    {
+      "id": "assisted_driving_view_2",
+      "title": "Assisted Driving View (2 of 4)",
+      "category": "Display & iDrive",
+      "module": "DKOMBI4",
+      "param": "CB_PRESELECT_NAVI_ANSICHT_FZG_UMGEBUNG",
+      "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "aktiv" } ],
+      "note": "Part of the cluster's Assisted Driving View (needs Active Cruise Control); set together with CB_FZG_UMGEBUNG_FAS, SICHT_ABSICHT_ENABLE and PIA_FZG_UMGEBUNG_FAS.",
+      "safety": "Driver assistance display: it shows what the assistance systems see and does not replace watching the road.",
+      "tested": false
+    },
+    {
+      "id": "assisted_driving_view_3",
+      "title": "Assisted Driving View (3 of 4)",
+      "category": "Display & iDrive",
+      "module": "DKOMBI4",
+      "param": "SICHT_ABSICHT_ENABLE",
+      "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "aktiv" } ],
+      "note": "Part of the cluster's Assisted Driving View (needs Active Cruise Control); set together with CB_FZG_UMGEBUNG_FAS, CB_PRESELECT_NAVI_ANSICHT_FZG_UMGEBUNG and PIA_FZG_UMGEBUNG_FAS.",
+      "safety": "Driver assistance display: it shows what the assistance systems see and does not replace watching the road.",
+      "tested": false
+    },
+    {
+      "id": "assisted_driving_view_4",
+      "title": "Assisted Driving View (4 of 4)",
+      "category": "Display & iDrive",
+      "module": "DKOMBI4",
+      "param": "PIA_FZG_UMGEBUNG_FAS",
+      "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "aktiv" } ],
+      "note": "Part of the cluster's Assisted Driving View (needs Active Cruise Control); set together with CB_FZG_UMGEBUNG_FAS, CB_PRESELECT_NAVI_ANSICHT_FZG_UMGEBUNG and SICHT_ABSICHT_ENABLE.",
+      "safety": "Driver assistance display: it shows what the assistance systems see and does not replace watching the road.",
+      "tested": false
+    },
+    {
+      "id": "layout",
+      "title": "Layout (instrument cluster)",
+      "category": "Display & iDrive",
+      "module": "DKOMBI4",
+      "param": "GLOBAL_LAYOUT_VARIANTE",
+      "options": [
+        { "label": "Standard", "fdl": "bmw_ag" },
+        { "label": "M", "fdl": "m_gmbh" },
+        { "label": "ALPINA", "fdl": "alpina" }
+      ],
+      "note": "The instrument cluster's design; not fully compatible with hybrids.",
+      "tested": false
+    },
+    {
+      "id": "logo_schriftzug",
+      "title": "Logo (instrument cluster)",
+      "category": "Display & iDrive",
+      "module": "DKOMBI4",
+      "param": "LOGO_SCHRIFTZUG",
+      "options": [
+        { "label": "No logo", "fdl": "kein_logo" },
+        { "label": "M", "fdl": "m_logo" },
+        { "label": "M Sport", "fdl": "msp_logo" },
+        { "label": "ALPINA", "fdl": "alpina" }
+      ],
+      "note": "The logo in the middle of the instrument cluster.",
+      "tested": false
+    },
+    {
+      "id": "diesel_schriftzug_enable",
+      "title": "Diesel logo",
+      "category": "Display & iDrive",
+      "module": "DKOMBI4",
+      "param": "DIESEL_SCHRIFTZUG_ENABLE",
+      "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "aktiv" } ],
+      "note": "On: the instrument cluster shows the Diesel logo.",
+      "tested": false
+    },
+    {
+      "id": "tcm_msa_memory",
+      "title": "Auto Start Stop function memory",
+      "category": "Driving & engine",
+      "module": "DME_BAC2",
+      "param": "TCM_MSA_MEMORY",
+      "options": [ { "label": "Off", "fdl": "Wert_00" }, { "label": "On", "fdl": "Wert_01" } ],
+      "note": "On: the car keeps the last Auto Start Stop setting for the next start (ECO PRO turns it on again).",
+      "safety": "Codes the engine control unit (DME), a critical module (the app asks twice): engine off, car parked. Start-stop changes fuel use and emissions.",
+      "tested": false
+    },
+    {
+      "id": "enable_comfort_plus_1_of_2",
+      "title": "COMFORT+ driving mode (1 of 2)",
+      "category": "Driving & engine",
+      "module": "BDC_BODY3",
+      "param": "FesComfortWorldMode1",
+      "options": [ { "label": "Off", "fdl": "NotComfortPlus" }, { "label": "On", "fdl": "ComfortPlus" } ],
+      "note": "Adds COMFORT+ to the driving modes; set together with the head unit's FES_COMFORT_PLUS, ECO_CONF_ATTENUATION_COMFPLUS and ECO_CONF_STEERING_COMFPLUS.",
+      "safety": "Driving modes change how the drivetrain and chassis respond; try a new mode carefully, on a quiet road. On a plug-in hybrid this slot holds HYBRID ECO (12), which On replaces.",
+      "tested": false
+    },
+    {
+      "id": "enable_comfort_plus_2_of_2",
+      "title": "COMFORT+ driving mode (2 of 2)",
+      "category": "Driving & engine",
+      "module": "HU_MGU",
+      "param": "FES_COMFORT_PLUS",
+      "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "aktiv" } ],
+      "note": "Shows COMFORT+ in the driving modes; set together with ECO_CONF_ATTENUATION_COMFPLUS, ECO_CONF_STEERING_COMFPLUS and the BDC's FesComfortWorldMode1. HU_MGU may refuse coding from the head unit itself.",
+      "safety": "Driving modes change how the drivetrain and chassis respond; try a new mode carefully, on a quiet road.",
+      "tested": false
+    },
+    {
+      "id": "comfort_plus_damping",
+      "title": "COMFORT+ driving mode: damping",
+      "category": "Driving & engine",
+      "module": "HU_MGU",
+      "param": "ECO_CONF_ATTENUATION_COMFPLUS",
+      "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "aktiv" } ],
+      "note": "The damping entry of COMFORT+; set together with FES_COMFORT_PLUS, ECO_CONF_STEERING_COMFPLUS and the BDC's FesComfortWorldMode1. HU_MGU may refuse coding from the head unit itself.",
+      "safety": "Driving modes change how the drivetrain and chassis respond; try a new mode carefully, on a quiet road.",
+      "tested": false
+    },
+    {
+      "id": "comfort_plus_steering",
+      "title": "COMFORT+ driving mode: steering",
+      "category": "Driving & engine",
+      "module": "HU_MGU",
+      "param": "ECO_CONF_STEERING_COMFPLUS",
+      "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "aktiv" } ],
+      "note": "The steering entry of COMFORT+; set together with FES_COMFORT_PLUS, ECO_CONF_ATTENUATION_COMFPLUS and the BDC's FesComfortWorldMode1. HU_MGU may refuse coding from the head unit itself.",
+      "safety": "Driving modes change how the drivetrain and chassis respond; try a new mode carefully, on a quiet road.",
+      "tested": false
+    },
+    {
+      "id": "enable_sport_plus_new_1_of_2",
+      "title": "SPORT+ driving mode (1 of 2)",
+      "category": "Driving & engine",
+      "module": "BDC_BODY3",
+      "param": "FesSportWorldMode1",
+      "options": [ { "label": "Off", "fdl": "NotSportExpert" }, { "label": "On", "fdl": "SportExpert" } ],
+      "note": "Adds SPORT+ to the driving modes of a car without it; set together with the head unit's FES_SPORT_EXPERT.",
+      "safety": "Driving modes change how the drivetrain and chassis respond; try a new mode carefully, on a quiet road. On a plug-in hybrid this slot may hold XtraBoost (17), which On replaces.",
+      "tested": false
+    },
+    {
+      "id": "enable_sport_plus_new_2_of_2",
+      "title": "SPORT+ driving mode (2 of 2)",
+      "category": "Driving & engine",
+      "module": "HU_MGU",
+      "param": "FES_SPORT_EXPERT",
+      "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "aktiv" } ],
+      "note": "Shows SPORT+ in the driving modes of a car without it; set together with the BDC's FesSportWorldMode1. HU_MGU may refuse coding from the head unit itself.",
+      "safety": "Driving modes change how the drivetrain and chassis respond; try a new mode carefully, on a quiet road.",
+      "tested": false
+    },
+    {
+      "id": "speedlimit_warnung",
+      "title": "Speed Limit Warning",
+      "category": "Driving & engine",
+      "module": "BDC_BODY3",
+      "param": "SPEEDLIMIT_WARNUNG",
+      "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "aktiv" } ],
+      "note": "On: a warning, with a sound, when the car is faster than the speed limit.",
+      "safety": "Driver assistance: its use is regulated in some countries, the EU included; check the rules where the car is driven.",
+      "tested": false
+    },
+    {
+      "id": "acoustical_lock_confirmation",
+      "title": "Acoustical lock confirmation",
+      "category": "Sounds",
+      "module": "FZD2",
+      "param": "Akkustische Quittierung Schaerfen",
+      "options": [
+        { "label": "Off", "fdl": "nicht aktiv" },
+        { "label": "On, with lid check", "fdl": "aktiv mit Klappenbetrachtung" },
+        { "label": "On, without lid check", "fdl": "aktiv ohne Klappenbetrachtung" }
+      ],
+      "note": "A sound from the alarm system when the car locks; set together with Akkustische Quittierung Entschaerfen and the head unit's ACOUSTICAL_LOCK_CONFIRM.",
+      "tested": false
+    },
+    {
+      "id": "acoustical_unlock_confirmation",
+      "title": "Acoustical unlock confirmation",
+      "category": "Sounds",
+      "module": "FZD2",
+      "param": "Akkustische Quittierung Entschaerfen",
+      "options": [ { "label": "Off", "fdl": "nicht aktiv" }, { "label": "On", "fdl": "aktiv" } ],
+      "note": "A sound from the alarm system when the car unlocks; set together with Akkustische Quittierung Schaerfen and the head unit's ACOUSTICAL_LOCK_CONFIRM.",
+      "tested": false
+    },
+    {
+      "id": "acoustical_lock_confirm_checkbox",
+      "title": "Checkbox acoustical lock confirmation",
+      "category": "Sounds",
+      "module": "HU_MGU",
+      "param": "ACOUSTICAL_LOCK_CONFIRM",
+      "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "aktiv" } ],
+      "note": "Shows the iDrive checkbox for the lock sound; the sound itself is the FZD's Akkustische Quittierung. HU_MGU may refuse coding from the head unit itself.",
+      "tested": false
+    },
+    {
+      "id": "obd_alarm",
+      "title": "OBD alarm",
+      "category": "Other",
+      "module": "FZD2",
+      "param": "OBD Alarm",
+      "options": [ { "label": "Off", "fdl": "nicht aktiv" }, { "label": "On", "fdl": "aktiv" } ],
+      "note": "On: the alarm goes off when the OBD port of the locked car is used (alarm system).",
+      "safety": "Anti-theft: with Off, theft through the OBD port is easier.",
+      "tested": false
+    },
+    {
+      "id": "initial_warning",
+      "title": "Initial seat belt reminder after start",
+      "category": "Other",
+      "module": "ACSM",
+      "param": "Initialwarnung",
+      "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "aktiv" } ],
+      "note": "The seat belt chime right after the start.",
+      "safety": "Seat belt reminders are a safety and type-approval requirement (UN R16); Off removes a warning. ACSM is the airbag module, a critical module: the app asks twice.",
+      "tested": false
+    },
+    {
+      "id": "belt_indicator_driver",
+      "title": "Seat belt indicator driver seat",
+      "category": "Other",
+      "module": "ACSM",
+      "param": "Gurtzustandsanzeige_Fahrer",
+      "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "aktiv" } ],
+      "note": "The driver's seat belt symbol in the instrument cluster.",
+      "safety": "Seat belt reminders are a safety and type-approval requirement (UN R16); Off removes a warning. ACSM is the airbag module, a critical module: the app asks twice.",
+      "tested": false
+    },
+    {
+      "id": "belt_indicator_passenger",
+      "title": "Seat belt indicator passenger seat",
+      "category": "Other",
+      "module": "ACSM",
+      "param": "Gurtzustandsanzeige_Beifahrer",
+      "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "aktiv" } ],
+      "note": "The front passenger's seat belt symbol in the instrument cluster.",
+      "safety": "Seat belt reminders are a safety and type-approval requirement (UN R16); Off removes a warning. ACSM is the airbag module, a critical module: the app asks twice.",
+      "tested": false
+    },
+    {
+      "id": "seat_belt_reminder_driver",
+      "title": "Seat belt reminder driver seat",
+      "category": "Other",
+      "module": "ACSM",
+      "param": "SeatBeltReminder_Fahrer",
+      "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "aktiv" } ],
+      "note": "The driver's seat belt reminder, sound and symbol.",
+      "safety": "Seat belt reminders are a safety and type-approval requirement (UN R16); Off removes a warning. ACSM is the airbag module, a critical module: the app asks twice.",
+      "tested": false
+    },
+    {
+      "id": "seat_belt_reminder_passenger",
+      "title": "Seat belt reminder passenger seat",
+      "category": "Other",
+      "module": "ACSM",
+      "param": "SeatBeltReminder_Beifahrer",
+      "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "aktiv" } ],
+      "note": "The front passenger's seat belt reminder, sound and symbol.",
+      "safety": "Seat belt reminders are a safety and type-approval requirement (UN R16); Off removes a warning. ACSM is the airbag module, a critical module: the app asks twice.",
+      "tested": false
     }
   ]
 }

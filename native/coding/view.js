@@ -3,8 +3,8 @@
 /* What the app shows for a module: the simple list's entries that fit it and every USER field, resolved.
  * A simple list entry is either pinned to one layout (cafd, did, hash, start, end, mask; options by value) or names a BMW
  * (FDL) parameter (param), found in a USER datagroup of any CAFD of a module whose name starts with the entry's module;
- * its options by FDL value label (fdl), else by hex. A name on more than one field of the module, or fewer than two
- * options, skips the entry and the view's log says why: no guessing. */
+ * an option with an FDL value label (fdl) resolves only by that label, one without by its hex. A name on more than one
+ * field of the module, or fewer than two options, skips the entry and the view's log says why: no guessing. */
 const { fieldValue, withField } = require('./fields.js');
 
 function hx2(n) { return ('0' + n.toString(16).toUpperCase()).slice(-2); }
@@ -17,9 +17,11 @@ function fitting(f, hex) {
     try { withField(Buffer.alloc(f.end + 1), f, hex); } catch (e) { return null; }
     return hex.toUpperCase();
 }
+/* An option with fdl is the one value of the field with that label, or nothing (never its hex); one without, its hex. */
 function optionHex(f, o) {
-    const byLabel = o.fdl ? f.values.filter((v) => v.label === o.fdl) : [];
-    return (byLabel.length === 1 && fitting(f, byLabel[0].hex)) || fitting(f, o.hex);
+    if (o.fdl == null) return fitting(f, o.hex);
+    const byLabel = f.values.filter((v) => v.label === o.fdl);
+    return byLabel.length === 1 ? fitting(f, byLabel[0].hex) : null;
 }
 function moduleFits(e, m) { return !!(m && m.name && typeof e.module === 'string' && e.module && String(m.name).indexOf(e.module) === 0); }
 

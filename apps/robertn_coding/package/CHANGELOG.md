@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Features are grouped by category, a coding not yet tried on a car is marked (untested), and the confirmation shows a coding's safety note.
+- The simple list in categories, with (untested) marks and safety notes; many more codings.
 
 ## 0.1.0
 

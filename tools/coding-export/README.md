@@ -23,7 +23,8 @@ ones it built before (OpenCAFDMap's names in `names-cache/`, groups also from th
 and writes `ecus.json` (CAFD id → module, from `names-cache/names/*.tsv`) again.
 
 `catalog.json` is the Coding app's simple list (schema 2; the design spec describes it). An
-entry names a BMW parameter (`param`, options by FDL value label `fdl` or `hex`) or is pinned
+entry names a BMW parameter (`param`; an option by its FDL value label `fdl` only, or by `hex`
+when it gives no `fdl`) or is pinned
 to one layout. `build` copies it into the database and stops before parsing anything when it
 is malformed. `catalog-check` reports each entry over the whole database: where a name is found
 (layouts, CAFD ids), conflicts (one name on several fields of a layout) and options that do not

@@ -41,11 +41,12 @@ PINNED = {"id": "cc_pinned", "title": "Comfort close", "module": "BDC_BODY3", "c
 
 
 class ResolveTest(unittest.TestCase):
-    def test_option_by_fdl_else_by_hex_that_fits(self):
+    def test_option_with_fdl_by_that_label_only_without_by_hex_that_fits(self):
         f = field(14, 14, 0x03, "PIA", [["01", None], ["00", "Einfachblinken"], ["02", "Fuenffachblinken"]])
         self.assertEqual(C.option_hex(f, {"label": "1", "fdl": "Einfachblinken", "hex": "02"}), "00")
-        self.assertEqual(C.option_hex(f, {"label": "3", "fdl": "Dreifachblinken", "hex": "01"}), "01")
+        self.assertIsNone(C.option_hex(f, {"label": "3", "fdl": "Dreifachblinken", "hex": "01"}))   # never its hex
         self.assertIsNone(C.option_hex(f, {"label": "3", "fdl": "Dreifachblinken"}))
+        self.assertEqual(C.option_hex(f, {"label": "3", "hex": "01"}), "01")
         self.assertIsNone(C.option_hex(f, {"label": "x", "hex": "04"}))      # not under mask 00000011
         self.assertIsNone(C.option_hex(f, {"label": "x", "hex": "0001"}))    # two bytes for one
         self.assertIsNone(C.option_hex(f, {"label": "x", "hex": "zz"}))

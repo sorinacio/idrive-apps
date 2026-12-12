@@ -2,8 +2,8 @@
 """The simple list (catalog.json, schema 2) against every layout of the database.
 
 An entry is pinned to one layout (cafd, did, hash, start, end, mask; options by value) or names a BMW (FDL) parameter
-(param; options by FDL value label `fdl`, else by `hex`), as native/coding/view.js resolves it on the car. The check
-reads the layouts (cafd/) and ecus.json only: never keys.json, and it prints no key."""
+(param; an option with an FDL value label `fdl` only by that label, one without by its `hex`), as native/coding/view.js
+resolves it on the car. The check reads the layouts (cafd/) and ecus.json only: never keys.json, and it prints no key."""
 import collections
 import gzip
 import json
@@ -37,9 +37,12 @@ def fitting(f, hx):
 
 
 def option_hex(f, opt):
-    """An option's value on a field: the value whose label is the option's `fdl`, else the option's `hex`, if it fits."""
-    by_label = [v for v in f["values"] if opt.get("fdl") and v.get("label") == opt["fdl"]]
-    return (len(by_label) == 1 and fitting(f, by_label[0]["hex"])) or fitting(f, opt.get("hex"))
+    """An option's value on a field, if it fits: with `fdl`, the one value labelled so, or None (never its `hex`);
+    without `fdl`, its `hex`."""
+    if opt.get("fdl") is None:
+        return fitting(f, opt.get("hex"))
+    by_label = [v for v in f["values"] if v.get("label") == opt["fdl"]]
+    return fitting(f, by_label[0]["hex"]) if len(by_label) == 1 else None
 
 
 def where(did, f):

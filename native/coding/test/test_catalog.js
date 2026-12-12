@@ -43,17 +43,24 @@ const named = (o) => Object.assign({ id: 'cc', title: 'Comfort close', category:
         eq([f.cafd, f.did, f.start, f.end, f.mask, f.current], ['cafd_00007083.caf.032_142_002', '3070', 14, 14, 3, '01']);
         eq(f.options, [{ hex: '00', label: '1 flash' }, { hex: '01', label: '3 flashes' }, { hex: '02', label: '5 flashes' }]);
     });
-    await test('options: by FDL value, else by hex that fits the field; the others are dropped', () => {
+    await test('options: one with fdl by that FDL value only, one without by hex that fits the field; the others are dropped', () => {
         const e = named({ id: 'ts', param: 'PIA_DEFAULT_TIPPBLINKEN_AB_2018', options: [
-            { label: '1 flash', fdl: 'Einfachblinken', hex: '00' },   // no such label in this version: its hex
+            { label: '1 flash', fdl: 'Einfachblinken', hex: '00' },   // no such label in this version: dropped, never its hex
             { label: '3 flashes', fdl: 'Dreifachblinken' },           // no such label and no hex: dropped
-            { label: '5 flashes', fdl: 'Fuenffachblinken', hex: '01' }, // the label wins
+            { label: '5 flashes', fdl: 'Fuenffachblinken', hex: '01' }, // the label, never the hex
+            { label: 'Plain 1', hex: '01' },                          // no fdl: its hex
             { label: 'Too big', hex: '04' },                          // does not fit mask 00000011
             { label: 'Too wide', hex: '0001' },                       // two bytes for a one-byte field
             { label: 'Not hex', hex: 'zz' },
-            { label: 'Again 1', hex: '00' }] });                      // the same value twice: the first one stays
+            { label: 'Again 1', hex: '01' }] });                      // the same value twice: the first one stays
         eq(view.build(BDC, bdcLayouts, bdcPages, [e]).features[0].options,
-            [{ hex: '00', label: '1 flash' }, { hex: '02', label: '5 flashes' }]);
+            [{ hex: '02', label: '5 flashes' }, { hex: '01', label: 'Plain 1' }]);
+    });
+    await test('options: an fdl missing from the field\'s values drops the option even with a hex that fits', () => {
+        const e = named({ options: [{ label: 'Off', fdl: 'nicht_aktiv' }, { label: 'On', fdl: 'eingeschaltet', hex: '01' }] });
+        const v = view.build(BDC, bdcLayouts, bdcPages, [e]);
+        eq(v.features, []);
+        ok(/^cc: FH_KOMFORTSCHLIESSUNG_FB .*resolves 1 option of 2, skipped$/.test(v.log[0]), v.log[0]);
     });
     await test('options: hex of a multi-byte field must have its width, and reads upper case', () => {
         const e = named({ id: 'mb', param: 'BEL_LIN_SUPPLIER_ID', options: [{ label: 'A', hex: '7fff' }, { label: 'B', hex: '0002' },

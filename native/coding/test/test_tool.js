@@ -387,7 +387,7 @@ function runPaths(dir) { return { root: path.join(dir, 'root'), state: path.join
     /* The unit */
     await test('the unit waits for a job to end, has room for a scan, and restarts', () => {
         const unit = fs.readFileSync(path.join(__dirname, '..', 'systemd', 'coding.service'), 'utf8');
-        const has = (line) => ok(unit.split('\n').indexOf(line) >= 0, 'missing ' + line);
+        const has = (line) => ok(unit.split(/\r?\n/).indexOf(line) >= 0, 'missing ' + line);   /* a CRLF checkout too */
         has('ExecStart=/usr/bin/node --max-old-space-size=160 /var/opt/coding/current/coding_tool.js run');
         has('Restart=always');
         has('TimeoutStopSec=600');
