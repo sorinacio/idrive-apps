@@ -17,6 +17,40 @@ function when(iso) { return String(iso || '').slice(0, 16).replace('T', ' '); }
 function fieldName(f) {
     return f.name || ('byte ' + f.start + (f.end !== f.start ? '-' + f.end : '') + ' mask ' + ('00000000' + f.mask.toString(2)).slice(-8));
 }
+function featureName(f) { return f.title + (f.tested === false ? ' (untested)' : ''); }
+/* Text in lines of at most n characters, broken between words. */
+function wrap(s, n) {
+    const lines = [];
+    let cur = '';
+    String(s).split(/\s+/).filter(Boolean).forEach((w) => {
+        while (w.length > n) { if (cur) { lines.push(cur); cur = ''; } lines.push(w.slice(0, n)); w = w.slice(n); }
+        if (!w) return;
+        if (!cur) cur = w;
+        else if (cur.length + 1 + w.length <= n) cur += ' ' + w;
+        else { lines.push(cur); cur = w; }
+    });
+    if (cur) lines.push(cur);
+    return lines;
+}
+/* Rows into pages of `per` rows. In a list with section headers (rows with head: true) a page never ends on a header, and
+ * a page that goes on with a section starts with its header again. */
+function split(items, per) {
+    const sections = per >= 2 && items.some((r) => r.head);
+    const pages = [];
+    let cur = [], head = null;
+    items.forEach((r) => {
+        if (sections && r.head) {
+            head = r;
+            if (cur.length >= per - 1) { pages.push(cur); cur = []; }
+        } else if (cur.length >= per) {
+            pages.push(cur);
+            cur = sections && head ? [head] : [];
+        }
+        cur.push(r);
+    });
+    if (cur.length || !pages.length) pages.push(cur);
+    return pages;
+}
 
 /* A reader of JSON files that parses a file again only when it changed: its inode (the service writes by rename), size
  * or mtime. The BDC's state file is 1.7 MB and the app polls twice a second. `io` is fs (statSync, readFileSync); a
@@ -78,9 +112,10 @@ class Screens {
         const room = ROWS - header.length - footer.length;
         const paging = items.length > room;
         const per = Math.max(1, paging ? room - 2 : room);
-        const pages = Math.max(1, Math.ceil(items.length / per));
+        const all = split(items, per);
+        const pages = all.length;
         if (scr.page >= pages) scr.page = pages - 1;
-        const shown = items.slice(scr.page * per, scr.page * per + per);
+        const shown = all[scr.page];
         const nav = paging ? [
             { text: 'Previous page (' + (scr.page + 1) + '/' + pages + ')', enabled: scr.page > 0, act: () => { scr.page--; } },
             { text: 'Next page', enabled: scr.page < pages - 1, act: () => { scr.page++; } }] : [];
@@ -172,11 +207,17 @@ class Screens {
         const changed = { status: 'This item changed: scan again or go back', rows: [back] };
         if (['features', 'expert', 'fields', 'options'].indexOf(top.kind) >= 0 && !m.view) return changed;
         if (top.kind === 'features') {
-            const items = m.view.features.map((f) => {
+            const row = (f) => {
                 const p = this.pendingFor(m.addr, f);
-                return { text: clip(f.title + ': ' + label(f.options, f.current) + (p ? ' → ' + p.to : ''), 80), enabled: true,
+                return { text: clip(featureName(f) + ': ' + label(f.options, f.current) + (p ? ' → ' + p.to : ''), 80), enabled: true,
                     act: () => this.push({ kind: 'options', addr: m.addr, src: 'feature', id: f.id }) };
-            });
+            };
+            const feats = m.view.features, cats = [];
+            feats.forEach((f) => { if (cats.indexOf(f.category || null) < 0) cats.push(f.category || null); });
+            /* grouped by category in the order they first appear, each under a header row that cannot be pressed */
+            const items = !cats.some((c) => c) ? feats.map(row) : cats.reduce((rows, c) => rows.concat(
+                [{ text: clip('— ' + (c || 'Other') + ' —', 80), enabled: false, act: null, head: true }],
+                feats.filter((f) => (f.category || null) === c).map(row)), []);
             return { status: this.statusLine(d, title(m) + ' – features'), rows: this.paged(top, [back], items, []) };
         }
         if (top.kind === 'expert') {
@@ -201,7 +242,7 @@ class Screens {
                 f = m.view.features.filter((x) => x.id === top.id)[0];
                 if (!f) return changed;
                 c = { did: f.did, start: f.start, end: f.end, mask: f.mask };
-                name = f.title;
+                name = featureName(f);
             } else {
                 const g = m.view.groups[top.g];
                 f = g && g.fields[top.f];
@@ -216,7 +257,12 @@ class Screens {
         }
         if (top.kind === 'confirm_code') {
             const pend = this.pending[m.addr] || [];
-            const items = pend.map((p) => ({ text: clip(p.title + ': ' + p.from + ' → ' + p.to, 80), enabled: true, act: null }));
+            const items = [];
+            pend.forEach((p) => {   /* each change, and under it the safety note of the coding on that field */
+                items.push({ text: clip(p.title + ': ' + p.from + ' → ' + p.to, 80), enabled: true, act: null });
+                const f = m.view ? m.view.features.filter((x) => keyOf(x) === p.key)[0] : null;
+                if (f && f.safety) wrap('Safety: ' + f.safety, 80).forEach((line) => items.push({ text: line, enabled: true, act: null }));
+            });
             const go = this.confirmRow('code:' + m.addr, m.critical, 'apply to ' + (m.name || 'the module'), () => {
                 const r = this.ask('code', { addr: m.addr, changes: pend.map((p) => ({ did: p.did, start: p.start, end: p.end, mask: p.mask, hex: p.hex })),
                     critical_confirmed: !!m.critical });

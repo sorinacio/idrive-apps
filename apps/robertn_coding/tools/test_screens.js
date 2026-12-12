@@ -357,6 +357,132 @@ t('F5: the app reads the state files through the cache', () => {
     assert.ok(/car: readState\(path\.join\(STATE, 'car\.json'\)\)/.test(src), 'car.json is not read through the cache');
     assert.ok(/readState\(path\.join\(STATE, hx2\(addr\) \+ '\.json'\)\)/.test(src), '<addr>.json is not read through the cache');
 });
+/* The simple list with categories, untested codings and safety notes (catalog schema 2). */
+function feat(id, title, category, o) {
+    const n = Number(id.replace(/\D/g, '')) || 0;
+    return Object.assign({ id, title, note: null, category, tested: true, safety: null, cafd: 'cafd_000044ed.caf.008_034_241',
+        did: '3510', start: n, end: n, mask: 1, current: '01', options: [{ hex: '00', label: 'Off' }, { hex: '01', label: 'On' }] }, o || {});
+}
+function withFeatures(features, groups) {
+    const d = data();
+    const m = Object.assign({}, BDC, { view: { features, groups: groups || [] } });
+    d.module = (a) => (a === 0x40 ? m : null);
+    return d;
+}
+function toFeatures(s, d) {
+    s.press(find(s.render(d), /BDC_BODY3/), d);
+    s.press(find(s.render(d), /^Features/), d);
+}
+t('features: grouped by category in the order the categories first appear, one header row each, which cannot be pressed', () => {
+    const d = withFeatures([feat('f1', 'Welcome light', 'Lights'), feat('f2', 'Comfort close', 'Comfort'), feat('f3', 'Turn signal', 'Lights')]);
+    const s = mk();
+    toFeatures(s, d);
+    const v = s.render(d);
+    assert.deepStrictEqual(texts(v), ['← Back', '— Lights —', 'Welcome light: On', 'Turn signal: On', '— Comfort —', 'Comfort close: On']);
+    assert.deepStrictEqual(v.rows.map((r) => r.enabled), [true, false, true, true, false, true]);
+    assert.strictEqual(s.press(1, d), null);
+    assert.strictEqual(s.top().kind, 'features');
+    s.press(3, d);
+    assert.strictEqual(s.top().id, 'f3');
+});
+t('features: those without a category come under Other; a list without any category has no headers', () => {
+    let s = mk(), d = withFeatures([feat('f1', 'A', null), feat('f2', 'B', 'Lights')]);
+    toFeatures(s, d);
+    assert.deepStrictEqual(texts(s.render(d)), ['← Back', '— Other —', 'A: On', '— Lights —', 'B: On']);
+    s = mk(); d = withFeatures([feat('f1', 'A', null), feat('f2', 'B')]);
+    delete d.module(0x40).view.features[1].category;
+    toFeatures(s, d);
+    assert.deepStrictEqual(texts(s.render(d)), ['← Back', 'A: On', 'B: On']);
+});
+t('features: an untested coding is marked after its title, here and on the confirmation', () => {
+    const s = mk(), d = withFeatures([feat('f1', 'Sport displays', 'Displays', { tested: false }), feat('f2', 'Other thing', 'Displays')]);
+    toFeatures(s, d);
+    assert.deepStrictEqual(texts(s.render(d)), ['← Back', '— Displays —', 'Sport displays (untested): On', 'Other thing: On']);
+    s.press(2, d);
+    assert.ok(/^Sport displays \(untested\)/.test(s.render(d).status), s.render(d).status);
+    s.press(1, d); s.press(0, d);
+    s.press(find(s.render(d), /^Apply/), d);
+    assert.ok(texts(s.render(d)).indexOf('Sport displays (untested): On → Off') > 0, texts(s.render(d)).join(' | '));
+});
+t('features: the current value is its option\'s label, or the raw hex when no option has it', () => {
+    const s = mk(), d = withFeatures([feat('f1', 'A', 'X', { current: '03' }), feat('f2', 'B', 'X', { current: '00' })]);
+    toFeatures(s, d);
+    assert.deepStrictEqual(texts(s.render(d)), ['← Back', '— X —', 'A: 03', 'B: Off']);
+});
+t('confirm: a coding\'s safety note is shown under its change, wrapped to the row width, also for a change made in Expert', () => {
+    const safety = 'Only where the law allows it. The car may then warn differently: check every light after coding, before you drive at night again.';
+    const f = feat('f1', 'Lights thing', 'Lights', { safety, did: '3070', start: 14, end: 14, mask: 3, current: '01',
+        options: [{ hex: '00', label: '1 flash' }, { hex: '01', label: '3 flashes' }] });
+    const g = { cafd: 'cafd_00007083.caf.032_142_002', did: '3070', group: 'LceConfiguration', fields: [
+        { start: 14, end: 14, mask: 3, name: 'PIA_DEFAULT_TIPPBLINKEN_AB_2018', current: '01', options: [{ hex: '00', label: 'Einfachblinken' }, { hex: '01', label: 'Dreifachblinken' }] }] };
+    const d = withFeatures([f, feat('f2', 'Plain', 'Lights')], [g]);
+    let s = mk();
+    toFeatures(s, d);
+    s.press(2, d); s.press(1, d);   // Lights thing → 1 flash
+    s.press(3, d); s.press(1, d);   // Plain → Off
+    s.press(0, d);
+    s.press(find(s.render(d), /^Apply 2/), d);
+    const v = s.render(d);
+    let rows = texts(v);
+    const i = rows.indexOf('Lights thing: 3 flashes → 1 flash');
+    const j = rows.indexOf('Plain: On → Off');
+    assert.ok(i > 0 && j > i + 2, rows.join(' | '));
+    const notes = rows.slice(i + 1, j);
+    assert.ok(/^Safety: /.test(notes[0]), notes.join(' | '));
+    assert.ok(notes.every((n) => n.length <= 80), notes.join(' | '));
+    assert.strictEqual(notes.join(' ').replace(/^Safety: /, ''), safety);
+    assert.ok(v.rows.slice(i + 1, j).every((r) => r.act === null));
+    s = mk();
+    s.press(find(s.render(d), /BDC_BODY3/), d);
+    s.press(find(s.render(d), /^Expert/), d);
+    s.press(1, d); s.press(1, d); s.press(1, d);   // 3070 → the field → Einfachblinken
+    s.press(0, d); s.press(0, d);
+    s.press(find(s.render(d), /^Apply 1/), d);
+    rows = texts(s.render(d));
+    assert.ok(/^Safety: Only where/.test(rows[rows.indexOf('PIA_DEFAULT_TIPPBLINKEN_AB_2018: Dreifachblinken → Einfachblinken') + 1]), rows.join(' | '));
+});
+t('features: 61 in 4 categories page within the rows, every feature once, each page headed by its category', () => {
+    const cats = ['Lights', 'Comfort', 'Displays', 'Sound'];
+    const list = [];
+    for (let i = 0; i < 61; i++) list.push(feat('f' + i, 'Feature ' + i, cats[(i * 7 + (i >> 3)) % 4], { tested: i % 5 !== 0 }));
+    const firstAt = (c) => list.findIndex((f) => f.category === c);
+    const want = [];
+    cats.slice().sort((a, b) => firstAt(a) - firstAt(b)).forEach((c) => list.filter((f) => f.category === c).forEach((f) => want.push(f.title)));
+    assert.notDeepStrictEqual(want, list.map((f) => f.title), 'the list is not already grouped');
+    const d = withFeatures(list);
+    const s = mk();
+    toFeatures(s, d);
+    const titleOf = (text) => text.replace(/ \(untested\)/, '').replace(/: On$/, '');
+    const seen = [];
+    let v = s.render(d), pages = 0;
+    const total = Number(/\(1\/(\d+)\)/.exec(texts(v).join('|'))[1]);
+    for (;;) {
+        pages++;
+        assert.ok(v.rows.length <= ROWS, 'page ' + pages + ' has ' + v.rows.length + ' rows');
+        const nav = find(v, /^Previous page/);
+        const items = v.rows.slice(1, nav);
+        assert.ok(nav > 1 && /^— .* —$/.test(items[0].text), 'page ' + pages + ' starts with its category: ' + texts(v).join(' | '));
+        assert.ok(!/^— /.test(items[items.length - 1].text), 'page ' + pages + ' ends on a header');
+        let cat = null;
+        items.forEach((r) => {
+            if (/^— /.test(r.text)) { cat = r.text.slice(2, -2); assert.strictEqual(r.enabled, false); return; }
+            const f = list.filter((x) => x.title === titleOf(r.text))[0];
+            assert.strictEqual(f.category, cat, f.title + ' under ' + cat);
+            assert.strictEqual(/\(untested\)/.test(r.text), f.tested === false, r.text);
+            seen.push(f.title);
+        });
+        const next = find(v, /^Next page/);
+        if (!v.rows[next].enabled) break;
+        s.press(next, d);
+        v = s.render(d);
+    }
+    assert.deepStrictEqual(seen, want);
+    assert.strictEqual(pages, total);
+    const last = v.rows.filter((r) => /^Feature/.test(r.text)).pop();
+    s.press(v.rows.indexOf(last), d);
+    assert.strictEqual(s.top().kind, 'options');
+    assert.strictEqual(list.filter((f) => f.id === s.top().id)[0].title, titleOf(last.text));
+});
 t('src/ runs on node 8', () => {
     const fs = require('fs'), path = require('path');
     const dir = path.join(__dirname, '..', 'src');

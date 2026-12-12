@@ -54,6 +54,11 @@ class RealPsdzdataTest(unittest.TestCase):
         self.assertEqual(keys["00005F9E"]["digest"], "sha256")
 
 
+# The car's CAFD versions per module (the BDC's from BDC_SCAN, the HU's from HU_SCAN).
+CAR = {"BDC_BODY3": [("000044ED", "008_034_241"), ("00004694", "016_059_004"), ("000051DD", "017_074_007"),
+                     ("00005665", "013_084_203"), ("00007083", "032_142_002"), ("000017BD", "203_070_002"),
+                     ("00001DF8", "016_071_000")],
+       "HU_MGU": [("00003E52", "008_010_128")]}
 DB = os.environ.get("CODING_DB", os.path.join(os.path.dirname(os.path.dirname(__file__)), "coding-db"))
 
 
@@ -75,12 +80,29 @@ class RealDatabaseTest(unittest.TestCase):
         self.assertEqual(self._field(self._layout("00003E52", "008_010_128"), "3000", 0, 4)[1]["name"],
                          "5_FACH_TIPPBLINKEN")
 
-    def test_catalog_hashes_match_the_cars_layouts(self):
-        cat = json.load(open(os.path.join(DB, "catalog.json")))
-        vers = {"000044ED": "008_034_241", "00007083": "032_142_002", "00003E52": "008_010_128"}
+    def test_catalog_entries_resolve_on_the_cars_layouts(self):
+        """The simple list in git against the car's own CAFD versions (each module's, as the service sees them): no entry
+        of the car's modules meets a conflict or too few options there, and the first three find the fields confirmed on
+        the car with all their options. (An entry may well be missing on this car: the list is for many cars.)"""
+        from coding_export import catalog_check as C
+        with open(os.path.join(os.path.dirname(os.path.dirname(__file__)), "catalog.json"), encoding="utf-8") as f:
+            cat = json.load(f)
+        confirmed = {"comfort_close_key": ("3510", 11, 11, 32, ["00", "01"]),
+                     "turn_signal_default": ("3070", 14, 14, 3, ["00", "01", "02"]),
+                     "five_flash_menu": ("3000", 0, 0, 4, ["00", "01"])}
+        layouts = {m: [self._layout(c, v) for c, v in vers] for m, vers in CAR.items()}
+        seen = set()
         for e in cat["entries"]:
-            dg = next(d for d in self._layout(e["cafd"], vers[e["cafd"]])["datagroups"] if d["did"] == e["did"])
-            self.assertEqual(dg["hash"], e["hash"], e["id"])
+            for m in (m for m in CAR if m.startswith(e["module"])):
+                if "param" not in e:
+                    continue
+                r = C.resolve(e, layouts[m])
+                self.assertIn(r["status"], ("ok", "missing"), (e["id"], m, r))
+                if e["id"] in confirmed:
+                    f = r["field"]
+                    self.assertEqual((r["did"], f["start"], f["end"], f["mask"], [h for h, _ in r["options"]]), confirmed[e["id"]])
+                    seen.add(e["id"])
+        self.assertEqual(seen, set(confirmed))
 
     def test_bdc_layouts_cover_the_backup(self):
         scan = json.load(open(BDC_SCAN))

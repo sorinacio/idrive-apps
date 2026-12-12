@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""python -m coding_export build|fetch-names|push|pull-backups"""
+"""python -m coding_export build|fetch-names|push|pull-backups|catalog-check"""
 import argparse
 import json
 import os
 import sys
 
-from . import build as B, fetch_names as F, remote as R
+from . import build as B, catalog_check as C, fetch_names as F, remote as R
 
 
 def main(argv=None):
@@ -28,7 +28,14 @@ def main(argv=None):
         p.add_argument("--db" if name == "push" else "--out", default="coding-db" if name == "push" else "coding-backups")
         p.add_argument("--ssh-opt", action="append", default=[], metavar="OPTION",
                        help="an ssh -o option, e.g. UserKnownHostsFile=<file> (repeatable; CODING_SSH_OPTS adds raw ssh arguments)")
+    c = sub.add_parser("catalog-check", help="each simple-list entry against every layout of the database (reads no keys)")
+    c.add_argument("--db", default="coding-db")
+    c.add_argument("--catalog", default=os.path.join(B.HERE, "catalog.json"))
     a = ap.parse_args(argv)
+    if a.cmd == "catalog-check":
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(errors="replace")
+        return C.main(a.db, a.catalog)
     if a.cmd == "build":
         from .psdz_bulk import Psdz, find_openssl
         psdz = Psdz(a.psdzdata, a.resource_jar, find_openssl())

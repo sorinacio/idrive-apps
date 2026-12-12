@@ -1,32 +1,39 @@
 {
-  "schema": 1,
+  "schema": 2,
   "entries": [
     {
       "id": "comfort_close_key",
       "title": "Comfort close windows (key)",
-      "module": "BDC_BODY3",
-      "cafd": "000044ED", "did": "3510", "hash": "226c679bbd91a7c1",
-      "start": 11, "end": 11, "mask": 32,
-      "options": [ { "value": 0, "label": "Off" }, { "value": 1, "label": "On" } ],
-      "note": "Hold the lock button on the key: the windows close."
+      "category": "Comfort",
+      "module": "BDC_BODY",
+      "param": "FH_KOMFORTSCHLIESSUNG_FB",
+      "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "aktiv" } ],
+      "note": "Hold the lock button on the key: the windows close.",
+      "tested": true
     },
     {
       "id": "turn_signal_default",
       "title": "Comfort turn signal (default for new profiles)",
-      "module": "BDC_BODY3",
-      "cafd": "00007083", "did": "3070", "hash": "84d76b1c0e7788da",
-      "start": 14, "end": 14, "mask": 3,
-      "options": [ { "value": 0, "label": "1 flash" }, { "value": 1, "label": "3 flashes" }, { "value": 2, "label": "5 flashes" } ],
-      "note": "Applies to a profile that has no setting of its own; the iDrive menu writes the profile's."
+      "category": "Lights",
+      "module": "BDC_BODY",
+      "param": "PIA_DEFAULT_TIPPBLINKEN_AB_2018",
+      "options": [
+        { "label": "1 flash", "fdl": "Einfachblinken" },
+        { "label": "3 flashes", "fdl": "Dreifachblinken" },
+        { "label": "5 flashes", "fdl": "Fuenffachblinken" }
+      ],
+      "note": "Applies to a profile that has no setting of its own; the iDrive menu writes the profile's.",
+      "tested": true
     },
     {
       "id": "five_flash_menu",
       "title": "Comfort turn signal: offer 5 flashes in iDrive",
+      "category": "Lights",
       "module": "HU_MGU",
-      "cafd": "00003E52", "did": "3000", "hash": "ef4e8e02f7b1b602",
-      "start": 0, "end": 0, "mask": 4,
-      "options": [ { "value": 0, "label": "Off" }, { "value": 1, "label": "On" } ],
-      "note": "Lets the lights menu choose 5 flashes."
+      "param": "5_FACH_TIPPBLINKEN",
+      "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "aktiv" } ],
+      "note": "Lets the lights menu choose 5 flashes.",
+      "tested": true
     }
   ]
 }

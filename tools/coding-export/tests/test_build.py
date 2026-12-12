@@ -47,7 +47,18 @@ class BuildTest(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.out, "keys.json")).st_mode), 0o600)
         ecus = json.load(open(os.path.join(self.out, "ecus.json")))
         self.assertEqual(ecus["addresses"]["40"], "BDC_BODY3")
-        self.assertEqual(json.load(open(os.path.join(self.out, "catalog.json")))["schema"], 1)
+        self.assertEqual(json.load(open(os.path.join(self.out, "catalog.json")))["schema"], 2)
+
+    def test_an_invalid_catalog_stops_the_build_before_any_cafd(self):
+        bad = os.path.join(self.tmp, "catalog.json")
+        with open(bad, "w", encoding="utf-8") as f:
+            json.dump({"schema": 2, "entries": [{"id": "x", "title": "X", "module": "BDC_BODY", "param": "P", "options": []}]}, f)
+        psdz = FakePsdz()
+        with self.assertRaises(ValueError) as e:
+            build.build(psdz, self.cafd, None, self.out, workers=1, log=lambda *_: None, catalog=bad)
+        self.assertIn("x: no category", str(e.exception))
+        self.assertEqual(psdz.decrypted, [])
+        self.assertFalse(os.path.exists(os.path.join(self.out, "catalog.json")))
 
     def test_build_is_incremental(self):
         build.build(FakePsdz(), self.cafd, None, self.out, workers=1, log=lambda *_: None)

@@ -8,6 +8,7 @@ import os
 import shutil
 from concurrent.futures import ThreadPoolExecutor
 
+from . import catalog_check as C
 from . import layout as L
 from . import names as N
 
@@ -47,7 +48,12 @@ def rename(built, names_dir, log=print):
     return renamed
 
 
-def build(psdz, cafd_dir, names_dir, out_dir, workers=8, log=print):
+def build(psdz, cafd_dir, names_dir, out_dir, workers=8, log=print, catalog=None):
+    catalog = catalog or os.path.join(HERE, "catalog.json")
+    with open(catalog, encoding="utf-8") as f:
+        problems = C.validate(json.load(f))
+    if problems:   # before any CAFD is parsed
+        raise ValueError("%s is not a valid simple list: %s" % (catalog, "; ".join(problems)))
     os.makedirs(os.path.join(out_dir, "cafd"), exist_ok=True)
     todo, done, built = [], 0, []
     for name in sorted(os.listdir(cafd_dir)):
@@ -104,7 +110,7 @@ def build(psdz, cafd_dir, names_dir, out_dir, workers=8, log=print):
     _write_json(os.path.join(out_dir, "ecus.json"), {
         "addresses": static,
         "cafd_ecu": N.load_ecu_names(os.path.join(names_dir, "names")) if names_dir else {}})
-    shutil.copyfile(os.path.join(HERE, "catalog.json"), os.path.join(out_dir, "catalog.json"))
+    shutil.copyfile(catalog, os.path.join(out_dir, "catalog.json"))
     index = {"built_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
              "cafd_files": done + len(todo) - len(failed), "named_fields": named, "renamed_layouts": renamed,
              "keys": {"ncd": len(ncd), "l3": len(l3)}, "failed": failed}
