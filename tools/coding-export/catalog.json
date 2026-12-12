@@ -56,7 +56,7 @@
       "module": "BDC_BODY3",
       "param": "WL_ABHAENGIG_VON_DUNKELHEIT",
       "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "aktiv" } ],
-      "note": "On: the welcome light comes on only when it is dark.",
+      "note": "On: the welcome light comes on only when it is dark. A car whose WL_BASIS_KONFIG is RLS_abhaengig may already light it by darkness, so this may change nothing there.",
       "safety": "Exterior lighting is regulated (UN R48): make sure the result is legal where the car is driven.",
       "tested": false
     },
@@ -83,7 +83,7 @@
         { "label": "Sensitive", "fdl": "empfindlich" },
         { "label": "Very sensitive", "fdl": "sehr_empfindlich" }
       ],
-      "note": "How early the rain-light sensor switches the automatic lights and wipers on.",
+      "note": "How early the automatic headlights come on.",
       "safety": "Exterior lighting is regulated (UN R48): make sure the result is legal where the car is driven.",
       "tested": false
     },
@@ -159,7 +159,7 @@
         { "label": "Front seats", "fdl": "IKF_FA_BF" },
         { "label": "All seats", "fdl": "IKF_ALLE_SITZE" }
       ],
-      "note": "Which seats heat by themselves below a set outside temperature; set together with the head unit's AKT_AUTO_SITZE_FRONT and AKT_AUTO_SITZE_FOND.",
+      "note": "Which seats heat by themselves below a set outside temperature; set together with the head unit's AKT_AUTO_SITZE_FRONT.",
       "tested": false
     },
     {
@@ -170,16 +170,6 @@
       "param": "AKT_AUTO_SITZE_FRONT",
       "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "heizung" } ],
       "note": "Shows the iDrive setting for automatic front seat heating; set together with the BDC's IKF_ENABLE. HU_MGU may refuse coding from the head unit itself.",
-      "tested": false
-    },
-    {
-      "id": "auto_seat_heating_rear_1_2",
-      "title": "Seat heating rear automatic activation (1 of 2)",
-      "category": "Comfort & access",
-      "module": "HU_MGU",
-      "param": "AKT_AUTO_SITZE_FOND",
-      "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "heizung" } ],
-      "note": "Shows the iDrive setting for automatic rear seat heating; set together with the BDC's IKF_ENABLE. HU_MGU may refuse coding from the head unit itself.",
       "tested": false
     },
     {
@@ -419,21 +409,6 @@
       "tested": false
     },
     {
-      "id": "asp_bordsteinautomatik_delta",
-      "title": "Automatic mirror tilt value",
-      "category": "Windows & mirrors",
-      "module": "BDC_BODY3",
-      "param": "ASP_BORDSTEINAUTOMATIK_DELTA",
-      "options": [
-        { "label": "59%", "hex": "3B" },
-        { "label": "70%", "hex": "46" },
-        { "label": "80%", "hex": "50" },
-        { "label": "90%", "hex": "5A" }
-      ],
-      "note": "How far the passenger mirror tilts down in reverse gear.",
-      "tested": false
-    },
-    {
       "id": "asp_beiklappen_bei_komfortschliessen",
       "title": "Fold mirrors with convenient closing",
       "category": "Windows & mirrors",
@@ -473,7 +448,7 @@
     },
     {
       "id": "rdc_druck_temp",
-      "title": "Tire pressure control",
+      "title": "Tire pressure page: values shown",
       "category": "Display & iDrive",
       "module": "HU_MGU",
       "param": "RDC_DRUCK_TEMP",
@@ -482,8 +457,8 @@
         { "label": "Pressure only", "fdl": "druck" },
         { "label": "Pressure and temperature", "fdl": "druck_und_temperatur" }
       ],
-      "note": "What the iDrive tire pressure page shows; the temperature needs sensors that send it. HU_MGU may refuse coding from the head unit itself.",
-      "safety": "Tire pressure monitoring is a legal requirement in many countries; keep it on unless you know the car still warns.",
+      "note": "Display only: what the iDrive tire pressure page shows, the pressure or the pressure and temperature. It does not turn tire pressure monitoring or its warnings on or off. Needs RDC wheel sensors (the temperature needs sensors that send it). HU_MGU may refuse coding from the head unit itself.",
+      "safety": "This changes only what the tire pressure page shows (pressure, or pressure and temperature); it does not turn tire pressure monitoring or its warnings on or off.",
       "tested": false
     },
     {
@@ -531,7 +506,7 @@
       "module": "HU_MGU",
       "param": "LEGAL_DISCLAIMER_TIME",
       "options": [ { "label": "Off", "fdl": "kein_ld" }, { "label": "On", "fdl": "ld_mit_timeout" } ],
-      "note": "The legal notice the iDrive shows when it starts. HU_MGU may refuse coding from the head unit itself.",
+      "note": "The legal notice the iDrive shows when it starts. On is the notice that closes after a time; a car whose notice is permanent from the factory does not get that back with On. HU_MGU may refuse coding from the head unit itself.",
       "tested": false
     },
     {
@@ -541,7 +516,7 @@
       "module": "HU_MGU",
       "param": "MACRO_CAM_LEGALDISCLAIMER",
       "options": [ { "label": "Off", "fdl": "kein_ld" }, { "label": "On", "fdl": "ld_mit_timeout" } ],
-      "note": "The notice shown with the camera views. HU_MGU may refuse coding from the head unit itself.",
+      "note": "The notice shown with the camera views. On is the notice that closes after a time; a car whose notice is permanent from the factory does not get that back with On. HU_MGU may refuse coding from the head unit itself.",
       "safety": "The camera view does not show everything around the car; keep looking around.",
       "tested": false
     },
@@ -552,7 +527,7 @@
       "module": "HU_MGU",
       "param": "MACRO_NIVICAM_LDISCLAIMER",
       "options": [ { "label": "Off", "fdl": "kein_ld" }, { "label": "On", "fdl": "ld_mit_timeout" } ],
-      "note": "The notice shown with the night vision camera. HU_MGU may refuse coding from the head unit itself.",
+      "note": "The notice shown with the night vision camera. On is the notice that closes after a time; a car whose notice is permanent from the factory does not get that back with On. HU_MGU may refuse coding from the head unit itself.",
       "safety": "Night vision does not show every hazard; keep watching the road.",
       "tested": false
     },
@@ -563,21 +538,21 @@
       "module": "HU_MGU",
       "param": "SPEEDLOCK_FREISCHALTMENU",
       "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "aktiv" } ],
-      "note": "Allows video while driving (iDrive may ask for a button sequence after coding); set together with VIDEO_SPEEDLOCK_CONDITION. HU_MGU may refuse coding from the head unit itself.",
+      "note": "Allows video while driving (iDrive may ask for a button sequence after coding); set together with VIDEO_SPEEDLOCK_CONDITION at none (Video at standstill: needs parking brake: No). HU_MGU may refuse coding from the head unit itself.",
       "safety": "Watching video while driving is illegal in many countries; for passengers only",
       "tested": false
     },
     {
       "id": "video_speedlock_condition",
-      "title": "Video in motion: condition",
+      "title": "Video at standstill: needs parking brake",
       "category": "Display & iDrive",
       "module": "HU_MGU",
       "param": "VIDEO_SPEEDLOCK_CONDITION",
       "options": [
-        { "label": "Only with handbrake on", "fdl": "handbrake" },
-        { "label": "No condition", "fdl": "none" }
+        { "label": "No", "fdl": "none" },
+        { "label": "Yes", "fdl": "handbrake" }
       ],
-      "note": "When video may play while the car moves; set together with SPEEDLOCK_FREISCHALTMENU. HU_MGU may refuse coding from the head unit itself.",
+      "note": "The condition for video when the car stands still: Yes, only with the parking brake set; No, standstill is enough. Does not by itself allow video while driving; see Video in motion. HU_MGU may refuse coding from the head unit itself.",
       "safety": "Watching video while driving is illegal in many countries; for passengers only",
       "tested": false
     },
@@ -655,93 +630,6 @@
       "tested": false
     },
     {
-      "id": "diesel_schriftzug_enable",
-      "title": "Diesel logo",
-      "category": "Display & iDrive",
-      "module": "DKOMBI4",
-      "param": "DIESEL_SCHRIFTZUG_ENABLE",
-      "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "aktiv" } ],
-      "note": "On: the instrument cluster shows the Diesel logo.",
-      "tested": false
-    },
-    {
-      "id": "tcm_msa_memory",
-      "title": "Auto Start Stop function memory",
-      "category": "Driving & engine",
-      "module": "DME_BAC2",
-      "param": "TCM_MSA_MEMORY",
-      "options": [ { "label": "Off", "fdl": "Wert_00" }, { "label": "On", "fdl": "Wert_01" } ],
-      "note": "On: the car keeps the last Auto Start Stop setting for the next start (ECO PRO turns it on again).",
-      "safety": "Codes the engine control unit (DME), a critical module (the app asks twice): engine off, car parked. Start-stop changes fuel use and emissions.",
-      "tested": false
-    },
-    {
-      "id": "enable_comfort_plus_1_of_2",
-      "title": "COMFORT+ driving mode (1 of 2)",
-      "category": "Driving & engine",
-      "module": "BDC_BODY3",
-      "param": "FesComfortWorldMode1",
-      "options": [ { "label": "Off", "fdl": "NotComfortPlus" }, { "label": "On", "fdl": "ComfortPlus" } ],
-      "note": "Adds COMFORT+ to the driving modes; set together with the head unit's FES_COMFORT_PLUS, ECO_CONF_ATTENUATION_COMFPLUS and ECO_CONF_STEERING_COMFPLUS.",
-      "safety": "Driving modes change how the drivetrain and chassis respond; try a new mode carefully, on a quiet road. On a plug-in hybrid this slot holds HYBRID ECO (12), which On replaces.",
-      "tested": false
-    },
-    {
-      "id": "enable_comfort_plus_2_of_2",
-      "title": "COMFORT+ driving mode (2 of 2)",
-      "category": "Driving & engine",
-      "module": "HU_MGU",
-      "param": "FES_COMFORT_PLUS",
-      "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "aktiv" } ],
-      "note": "Shows COMFORT+ in the driving modes; set together with ECO_CONF_ATTENUATION_COMFPLUS, ECO_CONF_STEERING_COMFPLUS and the BDC's FesComfortWorldMode1. HU_MGU may refuse coding from the head unit itself.",
-      "safety": "Driving modes change how the drivetrain and chassis respond; try a new mode carefully, on a quiet road.",
-      "tested": false
-    },
-    {
-      "id": "comfort_plus_damping",
-      "title": "COMFORT+ driving mode: damping",
-      "category": "Driving & engine",
-      "module": "HU_MGU",
-      "param": "ECO_CONF_ATTENUATION_COMFPLUS",
-      "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "aktiv" } ],
-      "note": "The damping entry of COMFORT+; set together with FES_COMFORT_PLUS, ECO_CONF_STEERING_COMFPLUS and the BDC's FesComfortWorldMode1. HU_MGU may refuse coding from the head unit itself.",
-      "safety": "Driving modes change how the drivetrain and chassis respond; try a new mode carefully, on a quiet road.",
-      "tested": false
-    },
-    {
-      "id": "comfort_plus_steering",
-      "title": "COMFORT+ driving mode: steering",
-      "category": "Driving & engine",
-      "module": "HU_MGU",
-      "param": "ECO_CONF_STEERING_COMFPLUS",
-      "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "aktiv" } ],
-      "note": "The steering entry of COMFORT+; set together with FES_COMFORT_PLUS, ECO_CONF_ATTENUATION_COMFPLUS and the BDC's FesComfortWorldMode1. HU_MGU may refuse coding from the head unit itself.",
-      "safety": "Driving modes change how the drivetrain and chassis respond; try a new mode carefully, on a quiet road.",
-      "tested": false
-    },
-    {
-      "id": "enable_sport_plus_new_1_of_2",
-      "title": "SPORT+ driving mode (1 of 2)",
-      "category": "Driving & engine",
-      "module": "BDC_BODY3",
-      "param": "FesSportWorldMode1",
-      "options": [ { "label": "Off", "fdl": "NotSportExpert" }, { "label": "On", "fdl": "SportExpert" } ],
-      "note": "Adds SPORT+ to the driving modes of a car without it; set together with the head unit's FES_SPORT_EXPERT.",
-      "safety": "Driving modes change how the drivetrain and chassis respond; try a new mode carefully, on a quiet road. On a plug-in hybrid this slot may hold XtraBoost (17), which On replaces.",
-      "tested": false
-    },
-    {
-      "id": "enable_sport_plus_new_2_of_2",
-      "title": "SPORT+ driving mode (2 of 2)",
-      "category": "Driving & engine",
-      "module": "HU_MGU",
-      "param": "FES_SPORT_EXPERT",
-      "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "aktiv" } ],
-      "note": "Shows SPORT+ in the driving modes of a car without it; set together with the BDC's FesSportWorldMode1. HU_MGU may refuse coding from the head unit itself.",
-      "safety": "Driving modes change how the drivetrain and chassis respond; try a new mode carefully, on a quiet road.",
-      "tested": false
-    },
-    {
       "id": "speedlimit_warnung",
       "title": "Speed Limit Warning",
       "category": "Driving & engine",
@@ -764,6 +652,7 @@
         { "label": "On, without lid check", "fdl": "aktiv ohne Klappenbetrachtung" }
       ],
       "note": "A sound from the alarm system when the car locks; set together with Akkustische Quittierung Entschaerfen and the head unit's ACOUSTICAL_LOCK_CONFIRM.",
+      "safety": "The alarm system sounds at every lock: audible signals at locking may be restricted where you park.",
       "tested": false
     },
     {
@@ -774,6 +663,7 @@
       "param": "Akkustische Quittierung Entschaerfen",
       "options": [ { "label": "Off", "fdl": "nicht aktiv" }, { "label": "On", "fdl": "aktiv" } ],
       "note": "A sound from the alarm system when the car unlocks; set together with Akkustische Quittierung Schaerfen and the head unit's ACOUSTICAL_LOCK_CONFIRM.",
+      "safety": "The alarm system sounds at every unlock: audible signals at unlocking may be restricted where you park.",
       "tested": false
     },
     {
@@ -795,61 +685,6 @@
       "options": [ { "label": "Off", "fdl": "nicht aktiv" }, { "label": "On", "fdl": "aktiv" } ],
       "note": "On: the alarm goes off when the OBD port of the locked car is used (alarm system).",
       "safety": "Anti-theft: with Off, theft through the OBD port is easier.",
-      "tested": false
-    },
-    {
-      "id": "initial_warning",
-      "title": "Initial seat belt reminder after start",
-      "category": "Other",
-      "module": "ACSM",
-      "param": "Initialwarnung",
-      "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "aktiv" } ],
-      "note": "The seat belt chime right after the start.",
-      "safety": "Seat belt reminders are a safety and type-approval requirement (UN R16); Off removes a warning. ACSM is the airbag module, a critical module: the app asks twice.",
-      "tested": false
-    },
-    {
-      "id": "belt_indicator_driver",
-      "title": "Seat belt indicator driver seat",
-      "category": "Other",
-      "module": "ACSM",
-      "param": "Gurtzustandsanzeige_Fahrer",
-      "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "aktiv" } ],
-      "note": "The driver's seat belt symbol in the instrument cluster.",
-      "safety": "Seat belt reminders are a safety and type-approval requirement (UN R16); Off removes a warning. ACSM is the airbag module, a critical module: the app asks twice.",
-      "tested": false
-    },
-    {
-      "id": "belt_indicator_passenger",
-      "title": "Seat belt indicator passenger seat",
-      "category": "Other",
-      "module": "ACSM",
-      "param": "Gurtzustandsanzeige_Beifahrer",
-      "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "aktiv" } ],
-      "note": "The front passenger's seat belt symbol in the instrument cluster.",
-      "safety": "Seat belt reminders are a safety and type-approval requirement (UN R16); Off removes a warning. ACSM is the airbag module, a critical module: the app asks twice.",
-      "tested": false
-    },
-    {
-      "id": "seat_belt_reminder_driver",
-      "title": "Seat belt reminder driver seat",
-      "category": "Other",
-      "module": "ACSM",
-      "param": "SeatBeltReminder_Fahrer",
-      "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "aktiv" } ],
-      "note": "The driver's seat belt reminder, sound and symbol.",
-      "safety": "Seat belt reminders are a safety and type-approval requirement (UN R16); Off removes a warning. ACSM is the airbag module, a critical module: the app asks twice.",
-      "tested": false
-    },
-    {
-      "id": "seat_belt_reminder_passenger",
-      "title": "Seat belt reminder passenger seat",
-      "category": "Other",
-      "module": "ACSM",
-      "param": "SeatBeltReminder_Beifahrer",
-      "options": [ { "label": "Off", "fdl": "nicht_aktiv" }, { "label": "On", "fdl": "aktiv" } ],
-      "note": "The front passenger's seat belt reminder, sound and symbol.",
-      "safety": "Seat belt reminders are a safety and type-approval requirement (UN R16); Off removes a warning. ACSM is the airbag module, a critical module: the app asks twice.",
       "tested": false
     }
   ]
