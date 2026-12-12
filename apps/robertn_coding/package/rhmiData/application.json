@@ -1,0 +1,47 @@
+{
+  "schemaVersion": "1.3.0",
+  "application": {
+    "uuid": "0d00f43f-e3b9-4f57-986e-e4260e83d0fc",
+    "type": "OnlineApp",
+    "name": "robertn_coding",
+    "vendor": "sorinacio",
+    "version": "0.1.0",
+    "defaultLanguage": "en_GB",
+    "uiDescriptions": [
+      {
+        "applicationFilePath": "./uiDescriptions/ID7/application.xml",
+        "uiDescriptionFilePath": "./uiDescriptions/ID7/uiDescription.json",
+        "hmi": ["ID7"]
+      }
+    ],
+    "stringBundleUuid": "08b2565e-0a1f-4c9d-8890-53428cd4da12",
+    "resourceBundleUuid": "a1a74793-59f7-475c-8fbe-eaa5e7ccd793",
+    "variantGroups": [
+      {
+        "stringsPath": "./variantGroups/Common/texts",
+        "resourcesPath": "./variantGroups/Common/images",
+        "hmi": ["ID7"],
+        "brands": ["BMW"]
+      }
+    ],
+    "entryPoints": [
+      {
+        "name": "robertn_coding",
+        "uuid": "e0a05e4a-50d2-4809-8eef-7b0810d75bb2",
+        "textId": "SID_CD_TITLE",
+        "icon": "robertn_coding_icon.png",
+        "insertionStateId": 20974,
+        "insertionFocusId": 2,
+        "insertionMode": "INSERT_BELOW",
+        "insertionOrder": 0,
+        "insertionPriority": 0,
+        "previewType": "NONE",
+        "bookmarkable": true,
+        "private": null,
+        "appearance": "DEFAULT",
+        "isGroupHeader": false,
+        "insertionGroup": 0
+      }
+    ]
+  }
+}

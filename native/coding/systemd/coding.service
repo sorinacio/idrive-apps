@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Unit]
+Description=coding: the Coding app's service (discovery, backups, coding and restore of the car's modules)
+RequiresMountsFor=/var/opt
+After=local-fs.target
+
+[Service]
+# Root: it runs IterioDev's hmictl (the head unit's diagnostic gateway) and owns /var/opt/coding.
+# Old space below the cgroup limit, so that a full scan fails in node, not by an OOM kill.
+ExecStart=/usr/bin/node --max-old-space-size=160 /var/opt/coding/current/coding_tool.js run
+Restart=always
+RestartSec=5
+# A stop waits for the job in progress, its automatic restore included: SIGTERM goes to node only, so the job's
+# hmictl keeps talking to the module. The rest of the unit is killed as soon as node exits, or at TimeoutStopSec.
+KillMode=mixed
+TimeoutStopSec=600
+Nice=10
+MemoryLimit=256M
+TasksMax=16
+LimitCORE=1
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,32 @@
+{
+  "id": "coding",
+  "kind": "tool",
+  "version": "0.1.0",
+  "license": "GPL-3.0-or-later",
+  "title": "Coding",
+  "description": "The Coding app's service: finds the car's modules, backs up their coding, codes them and restores them from backups. Needs IterioDev's comfort tool for the diagnostic link and a coding database pushed by tools/coding-export.",
+  "uninstallable": true,
+  "mguHmi": ["ID7"],
+  "files": [
+    { "path": "coding_tool.js", "from": "coding_tool.js", "mode": "0644" },
+    { "path": "runner.js", "from": "runner.js", "mode": "0644" },
+    { "path": "jobs.js", "from": "jobs.js", "mode": "0644" },
+    { "path": "discovery.js", "from": "discovery.js", "mode": "0644" },
+    { "path": "view.js", "from": "view.js", "mode": "0644" },
+    { "path": "backup.js", "from": "backup.js", "mode": "0644" },
+    { "path": "write.js", "from": "write.js", "mode": "0644" },
+    { "path": "module.js", "from": "module.js", "mode": "0644" },
+    { "path": "fields.js", "from": "fields.js", "mode": "0644" },
+    { "path": "policy.js", "from": "policy.js", "mode": "0644" },
+    { "path": "db.js", "from": "db.js", "mode": "0644" },
+    { "path": "svk.js", "from": "svk.js", "mode": "0644" },
+    { "path": "crypto.js", "from": "crypto.js", "mode": "0644" },
+    { "path": "transport.js", "from": "transport.js", "mode": "0644" },
+    { "path": "fsx.js", "from": "fsx.js", "mode": "0644" },
+    { "path": "paths.js", "from": "paths.js", "mode": "0644" },
+    { "path": "LICENSE", "from": "LICENSE", "mode": "0644" }
+  ],
+  "units": [ { "name": "coding.service", "from": "systemd/coding.service" } ],
+  "enable": [ { "unit": "coding.service", "target": "multi-user.target" } ],
+  "restart": [ "coding.service" ]
+}
