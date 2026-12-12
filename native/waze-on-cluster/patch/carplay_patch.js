@@ -771,8 +771,9 @@ function planText(buf, out, c) { return planOf(buf, out, regions(c), regionNames
  * between `buf` and its edited image `out`, for the build `id` (aapd's
  * plan is made here too), with a `redirect <from> <to>` line for each of
  * `redirects` ([[from, to]], absolute paths: a read of `from` opens `to`
- * once the edits are applied). { text, edits } or { err }. */
-function planOf(buf, out, rs, names, id, redirects) {
+ * once the edits are applied) and then each of `extra` (whole lines of
+ * another kind: aapd's aa-size). { text, edits } or { err }. */
+function planOf(buf, out, rs, names, id, redirects, extra) {
     var elf = locator.elf.parseElf(buf), lines = ['wocplan 1', 'build-id ' + id], edits = [];
     if (!elf.load || !id) return { err: 'no ELF load segments or no build-id' };
     for (var i = 0; i < rs.length; i++) {
@@ -787,6 +788,10 @@ function planOf(buf, out, rs, names, id, redirects) {
     for (var r = 0; redirects && r < redirects.length; r++) {
         if (!redirects[r].every(function (f) { return /^\/[^\s\0]{1,126}$/.test(f); })) return { err: 'redirect ' + redirects[r].join(' ') + ': not two absolute paths' };
         lines.push('redirect ' + redirects[r].join(' '));
+    }
+    for (var x = 0; extra && x < extra.length; x++) {
+        if (!/^[a-z-]+( [^\s\0]+)+$/.test(extra[x])) return { err: 'not a plan line: ' + extra[x] };
+        lines.push(extra[x]);
     }
     lines.push('end ' + rs.length);
     return { text: lines.join('\n') + '\n', edits: edits };
@@ -816,8 +821,9 @@ function againstPlan(cur, orig, text) {
 }
 
 /* `buf` with the plan laid over it, as the process the plan is applied to
- * sees it, with the plan's edit names and redirects, or { err } when the
- * plan is not for this build or a site does not read stock. */
+ * sees it, with the plan's edit names, redirects and aa-size line (aaSize,
+ * null without one), or { err } when the plan is not for this build or a
+ * site does not read stock. */
 function overlay(buf, text) {
     var p = parsePlan(text), elf = locator.elf.parseElf(buf);
     if (p.err) return { err: 'plan: ' + p.err };
@@ -831,7 +837,7 @@ function overlay(buf, text) {
         if (!buf.slice(off, off + e.stock.length).equals(e.stock)) return { err: e.name + ' does not read as the plan\'s stock bytes' };
         e.patched.copy(out, off);
     }
-    return { buf: out, edits: p.edits.map(function (e) { return e.name; }), redirects: p.redirects };
+    return { buf: out, edits: p.edits.map(function (e) { return e.name; }), redirects: p.redirects, aaSize: p.aaSize };
 }
 
 /* `plan`: the patch, as a plan for libwocpatch.so, made from

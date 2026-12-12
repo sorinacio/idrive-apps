@@ -811,9 +811,9 @@ update, until the Patch button; one boot recovery turned off stays off
 for the file it turned off, and the next install plans another build
 again, on trial.
 
-**The library.** `libwocpatch.so` (C, libc and libdl only, exporting only
-the open functions its redirects take and the two its guidance hooks take,
-below) runs as
+**The library.** `libwocpatch.so` (C, libc, libdl and libpthread only,
+exporting only the open functions its redirects take, the two its guidance
+hooks take and Android Auto's `CinemoCreateAndroidAuto`, below) runs as
 a constructor of a preloaded library, after the libraries' own
 constructors and before carplay's: its static initialisers (Edit 5's site
 is one) and `main` have not run. It reads the plan and applies every edit
@@ -947,8 +947,10 @@ starts as it ships. Boot recovery writes it, only for a start it arms
 `LD_PRELOAD` holds the unit's own preload (`carplay.service` has
 `Environment=LD_PRELOAD=/usr/lib/libschedconfig.so.1`; an `EnvironmentFile`
 setting replaces it, so it is read from the unit and kept first), then
-this version's library, `WOC_PATCH_PLAN`, `WOC_PATCH_RESULT`, and the
-guidance hook's `WOC_GUIDANCE_SOCKET` and `WOC_GUIDANCE_HOOK`. `/run`
+this version's library, `WOC_PATCH_PLAN`, `WOC_PATCH_RESULT`, the
+guidance hook's `WOC_GUIDANCE_SOCKET` and `WOC_GUIDANCE_HOOK`, and for
+aapd `WOC_AA_SESSION`, the session file it makes beside the result
+("Android Auto: Map size at runtime"). `/run`
 starts empty at every head-unit start, so a start is armed only by that
 boot's decision. carplay runs as `cia_13002` and is not setuid, so the
 loader honours the preload; the library and plan are world-readable.
@@ -1063,6 +1065,10 @@ redirect /etc/aapd.conf /run/aapd.conf
 end 5
 ```
 
+With Cinemo's Android Auto library located, one more line comes before
+`end`, `aa-size …`, and the record is v 4 ("Android Auto: Map size at
+runtime").
+
 **aapd.conf in memory too.** aapd reads its cluster geometry from
 `/etc/aapd.conf`, which earlier releases edited in place. Boot recovery
 writes, for a start it arms, a copy of aapd.conf with the geometry to
@@ -1094,10 +1100,12 @@ runs as `cia_13006`, is not setuid and has no file capabilities (its
 process has none: `CapEff`, `CapPrm` 0), so the loader honours the
 preload. `patchd` never restarts aapd ("Android Auto: Activation").
 
-**Activation.** Every change waits for the next head-unit start. A change
-of the turn card also changes the render's crop, which it reads at its
-start, so the change waits for the next head-unit start
-("Android Auto: the geometry").
+**Activation.** Every change of the patch waits for the next head-unit
+start. A change of the turn card also changes the render's crop, which it
+reads at its start, so the change waits for the next head-unit start
+("Android Auto: the geometry"). A cluster map size an app asks for changes
+neither the plan nor the copy: the phone's next connection takes it
+("Android Auto: Map size at runtime").
 
 | On disk before the install | `activate` | Head-unit starts to get the map |
 |---|---|---|
@@ -1563,6 +1571,173 @@ that restarts before that start (an update of the tool, a crash) reads the
 new crop early, while the phone still draws the old geometry: the map is
 cropped wrongly until the head-unit start.
 
+### Map size at runtime
+
+Apps ask `patchd` for the cluster map size they need (`map_size.js`);
+`patchd` writes the size in effect, with Android Auto's cluster geometry
+for it, to `/run/woc-preload/map-size` (0644, by rename). Where Cinemo's
+Android Auto library has what the hook below relies on, aapd's plan holds
+one more line, and the phone's next connection takes that geometry: aapd
+and the head unit are not restarted, and the plan, its record and the copy
+of aapd.conf stay the same whatever size is in effect.
+
+**Where the geometry lives.** aapd reads aapd.conf once, at its start, and
+hands the displays' numbers to Cinemo's `libNmeAndroidAuto` once, with
+`ICinemoAndroidAuto::Setup(pool)`; the library copies them into a metapool
+of its own (an `NmeMetapool` of `libNmeBaseClasses`, its setup pool). At
+each phone connection, on its own session thread and before it describes
+the displays to the phone, the library reads each display's configuration
+from that pool again: `GetItemCount("AndroidAuto_Video_Resolution", 0, 0,
+<display>, -1)`, then that display's keys. Nothing else reads the cluster's
+geometry per connection. aapd's own second `Setup` (`updateAndroidAuto`) is
+not used: it makes new display objects, while aapd's player and its
+alternate displays keep the old ones.
+
+**The plan's line.**
+
+```
+aa-size /run/woc-preload/map-size 523deb44ffc333af0ee3cdd15f741548cc3bd0eb 5 15 88 310 3d0 1 4 1
+```
+
+The file, the library's GNU build-id, the slots of `Setup` and
+`DisconnectSession` in the vtable of its class `CinemoAndroidAuto`, where
+that object keeps its `NmeAndroidAuto` and where that one keeps its setup
+pool and session state (hex), the most `Setup` allows of that state, a
+session's state, and the reason `DisconnectSession` is given. `aapd_patch.js
+plan` reads `/usr/lib/cinemo/libNmeAndroidAuto.so` (`--cinemo-aa`), and
+`cinemo_aa_locate.js` finds each value by code and data structure, no list
+of builds deciding it:
+
+- the class by its RTTI: the one typeinfo named `17CinemoAndroidAuto`, with
+  `ICinemoAndroidAuto` a public base at offset 0, and the one vtable with
+  that typeinfo and offset-to-top 0, its slots read from the dynamic
+  relocations that fill them;
+- `Setup` and `DisconnectSession`: the one slot whose function logs that
+  name, each forwarding to a function logging the same name with `rdi`
+  the pointer at one offset of its own object, the same in both: the
+  `NmeAndroidAuto`;
+- in `NmeAndroidAuto::Setup`, the one `cmp dword [reg+S],N ; ja` (the
+  state, and the most it allows), the one `lea rdi,[reg+P] ; call
+  NmeCreatePool@plt`, and `AddPool` (`NmeMetapool` slot 19) called on
+  `[reg+P]` right after: the pool it makes and fills;
+- in `NmeAndroidAuto::DisconnectSession`, the one `cmp dword [reg+S],A ;
+  je` of the same state: a session's;
+- one function reads `AndroidAuto_Video_Resolution`'s name (its
+  `NMEMETANAME_` symbol's GOT slot), only it, calls `GetItemCount`
+  (`NmeMetapool` slot 28) right after its first read, and reads the names
+  of the density, the margins and both insets too: the read of each
+  connection.
+
+A library with text relocations is refused. Each check has a name
+(`CHECKS`), and `cinemo_aa_locate_test.js` shows a changed library each one
+refuses.
+
+| | |
+|---|---|
+| file | `/usr/lib/cinemo/libNmeAndroidAuto.so` (P18_23w44), 1 908 112 bytes |
+| sha256 | `83fedb53a06fbe1ed7ec0f65a636396ba30697e9b284a3200c1574853ec5d791` |
+| build-id | `523deb44ffc333af0ee3cdd15f741548cc3bd0eb` |
+| `Setup`, `DisconnectSession` | slots 5 (`0x339c0`) and 15 (`0x35d80`) of `CinemoAndroidAuto`'s vtable `0x3c5608` |
+| `NmeAndroidAuto` | at `+0x88`; its setup pool at `+0x310`, its session state at `+0x3d0` (`Setup` while it is 1 or less, a session 4) |
+
+A library that is missing, cannot be read or is not located leaves the line
+out (why: `aaSizeWhy` in the plan's summary, `cinemo-aa:` in `probe`): the
+plan is then the one before, its record v 3, and aapd takes its geometry
+from the copy of aapd.conf alone. A plan with the line is record v 4, which
+releases before this one do not read: they arm nothing of it (their library
+would refuse the line, and with it the whole plan). Both boot steps
+(`recovery.js` and `woc-recovery`) arm it as any other. The library is not
+one of the record's inputs: a firmware update that replaced it but not aapd
+leaves a line naming the old build, which the hook then leaves alone.
+
+**The hook** (`preload/wocpatch.c`, "Android Auto's cluster geometry"),
+once the plan is applied:
+
+- aapd makes its object with the Cinemo SDK's
+  `CinemoCreateAndroidAuto(ICinemoAndroidAuto **)`, bound by name (aapd
+  keeps the function from its GOT), which the library exports: it calls the
+  SDK's and, when the object's class is `CinemoAndroidAuto` (its RTTI) and
+  its vtable, `Setup` and `DisconnectSession` lie in the library build the
+  line names, points the object at a copy of its vtable whose `Setup` is the
+  hook's;
+- `Setup` calls the library's; when that succeeds, it takes the object's
+  `NmeAndroidAuto` (its RTTI, its vtable of that build) and that one's setup
+  pool, which must be an `NmeMetapool` (its vtable `_ZTV11NmeMetapool`'s,
+  slots 13, 17 and 28 `GetUint32`, `AddUint32` and `GetItemCount` by their
+  names), and points the pool at a copy of that vtable whose `GetItemCount`
+  is the hook's. Each later `Setup`'s new pool is taken the same way;
+- `GetItemCount` of the resolution of one display with any configuration
+  (-1), where that display's `Display_Type` is the cluster's (1) and it has
+  one configuration, writes the file's geometry over that display's keys
+  (`AddUint32`, configuration 0), then calls the library's. Every other
+  call goes to it unchanged.
+
+| The map-size file | The setup pool's keys (the cluster's display) |
+|---|---|
+| `aa_res R` (with `aa_stream W H` its stream) | `AndroidAuto_Video_Resolution`: 1 800x480, 2 1280x720, 3 1920x1080 |
+| `aa_dpi D RD` | `AndroidAuto_Video_DPI`, `AndroidAuto_Video_Real_DPI` |
+| `aa_margins L T R B` | `AndroidAuto_Video_Margin_Left`, `_Top`, `_Right`, `_Bottom` |
+| `aa_wmhm WM HM` | `AndroidAuto_Video_WidthMargin`, `AndroidAuto_Video_HeightMargin` (aapd sets them; the library never reads them) |
+| `aa_insets L T R B` | `AndroidAuto_Video_Current_Insets_*` and `AndroidAuto_Video_Stable_Insets_*` |
+
+`AddUint32` replaces the item of the same name, display and configuration
+(the unit's `libNmeBaseClasses` run on a desktop: the count stays 1, the
+value the new one); the display's values are read first and put back should
+a write fail. The file is taken only whole and consistent: `wocsize 1`
+first, `end <seq>` last with its `seq`, each of these lines once with whole
+numbers, the stream the resolution's, the margins inside the stream and the
+insets inside the UI; other lines are passed over. Otherwise the display
+keeps the values it has (aapd's, or an earlier connection's file's), and
+why is logged when it changes. At the default size the file's numbers are
+the copy of aapd.conf's (`map_size_test.js`), so a connection then writes
+nothing.
+
+**The session file.** The render takes Android Auto's crop from the size
+the session running was set up with, which the map-size file stops telling
+once `patchd` writes another size. So at each connection the hook also
+writes the text of the map-size file the session took, as it read it (its
+`seq` and `end` included), to `/run/woc-preload/aapd.session`: in place
+(`O_TRUNC`, one write), so a reader takes it only when its `end` is its
+`seq`. aapd's user cannot make files there: arming makes it, empty, for
+`aapd.service`'s user, mode 0644 (the render reads it), with the result
+file, and names it in the env file (`WOC_AA_SESSION`); the library never
+makes it. A connection that keeps the display's geometry (a file that is
+not taken, a write that failed) writes the file that geometry came from,
+when an earlier connection of this pool took it, else empties the session
+file, as does a display that is not checked (its values unreadable, more
+than one configuration): the render then keeps its own crop. When the hook
+does nothing at all (no `aa-size` line, an object or pool that does not
+check), the session file stays as arming left it, empty. A start armed by
+an earlier release's env file names none: the next head-unit start's
+arming does.
+
+**A session running** keeps the geometry it took until it ends. To end it
+without a replug, a thread of the library's watches the file's folder
+(inotify, set up by the first `Setup` taken; every signal blocked in it):
+when the file's geometry differs from the one the session running took and
+that session is active (the line's state), it ends the session with
+`DisconnectSession(1)`, as aapd does when the phone goes (`USER_SELECTION`;
+the library sends the phone a ByeByeRequest, and aapd's usual end of a
+session follows). A session still starting is looked at again every 0.5 s
+for up to 10 s. A file whose seq alone changed, a session that took this
+geometry, or none active ends nothing. Whether the phone connects again by
+itself after it, and how soon, is the phone's choice and has not been seen
+on a car; `--bye-reason` plans another of `DisconnectSession`'s reasons
+(1-5).
+
+Each of these lines on stderr (aapd's journal) starts `wocpatch: map size:`:
+`on: <file>, libNmeAndroidAuto <build-id>, the session's in <session
+file>` once the plan is applied;
+`Android Auto's cluster display follows <file> at each phone connection`
+at the first `Setup` taken; `this connection's cluster display: <stream>,
+<dpi>, margins …, insets … (was …; file seq <n>)` at each connection that
+changes it; `the cluster display changes to …: the session ended with
+DisconnectSession(1)…` (or `DisconnectSession(1) failed (0x…)`); and, once
+each, why something was left as aapd sets it up. A connection costs one
+read of the file and about 40 calls of the pool's; the thread otherwise
+waits in `read`. The hook has not run on a car yet: the tests run it
+against stand-ins of the library and its pool (`make test-preload`).
+
 ### Backups and undo
 
 This version writes aapd and aapd.conf only to put back a patch a release up
@@ -1621,7 +1796,9 @@ with a phone attached has confirmed. So Patch, Remove patch, Zoom and the
 turn card each wait for the next head-unit start (the app's **Restart head
 unit**), `/dev/shm/waze-on-cluster/aa-pending`
 marking it with what aapd runs until then (`run`: its density and turn
-card, null for stock). Remove patch of a patch still waiting leaves nothing
+card, null for stock). A cluster map size an app asks for does not wait:
+with the plan's `aa-size` line, the phone's next connection takes it, and
+a session running is ended for it ("Map size at runtime"). Remove patch of a patch still waiting leaves nothing
 waiting: aapd runs as it ships already. A put-back of an earlier release's
 patch keeps the running aapd's file linked as `/usr/bin/aapd.woc-running`
 while it runs.
@@ -2171,7 +2348,9 @@ tool in the Store, or over SSH with `woc-patch.sh` as above.
 (the repository carries no BMW binary) and are skipped without them:
 `CARPLAY_BIN` (carplay 22.28.3, the SHA above), `CARPLAY_BINS` (other
 carplay builds, separated by `:`), `AAPD_BIN` (aapd 22.39.3),
-`AAPD_CONF` and `AAPD_BINS` (other aapd builds, separated by `:`).
+`AAPD_CONF`, `AAPD_BINS` (other aapd builds, separated by `:`) and
+`CINEMO_AA_LIB` (`/usr/lib/cinemo/libNmeAndroidAuto.so` of P18_23w44, for
+`cinemo_aa_locate_test.js` and the plan's `aa-size` line in `aapd_test.js`).
 `TEST_ONLY=<part of a name>` runs only the `recovery_test.js` and
 `recovery_watcher_test.js` tests it names. The tests that run the watcher as
 a process run the native one, built for the host (`WOC_WATCHER`);
