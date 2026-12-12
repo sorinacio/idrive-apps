@@ -6,13 +6,16 @@ const crypto = require('crypto');
 // BigInt / 16-bit limb fallback for RSA (e=3 & private d)
 var HAS_BIGINT = typeof BigInt === 'function';
 
-function hexToBig(h) {
-    if (HAS_BIGINT) return BigInt('0x' + h);
+function hexToLimbs(h) {
     var clean = h.length % 4 ? ('0000' + h).slice(-Math.ceil(h.length / 4) * 4) : h;
     var limbs = [];
     for (var i = clean.length; i > 0; i -= 4) limbs.push(parseInt(clean.slice(i - 4, i), 16));
     while (limbs.length > 1 && limbs[limbs.length - 1] === 0) limbs.pop();
     return limbs;
+}
+function hexToBig(h) {
+    if (HAS_BIGINT) return BigInt('0x' + h);
+    return hexToLimbs(h);
 }
 function bytesLEToBig(buf) {
     var h = '';
@@ -73,6 +76,53 @@ function bnMulMod(a, b, m) {
     }
     return rem;
 }
+/* Without BigInt (the MGU's node 8) the power goes through OpenSSL: a DH
+ * object with prime = the modulus, generator = the base and private key =
+ * the exponent computes base^exp mod modulus (BN_mod_exp_mont; the modulus
+ * of an RSA key is odd). The limb code below gives the same answer but takes
+ * seconds per 1024-bit private power on the unit (about 4 s, 29 s at 2048
+ * bits), too slow between a 27 01 seed and its 27 02 key. OpenSSL is used
+ * after a self-test against the limb code; when the self-test fails, or one
+ * call throws, the limb code answers. */
+function limbsToBE(a, len) {
+    var out = Buffer.alloc(len === undefined ? a.length * 2 : len);
+    for (var i = 0; i < a.length; i++) {
+        var p = out.length - 2 * (i + 1);
+        if (p + 1 >= 0) out[p + 1] = a[i] & 0xff;
+        if (p >= 0) out[p] = (a[i] >>> 8) & 0xff;
+    }
+    return out;
+}
+function beToLimbs(b) {
+    var limbs = [];
+    for (var i = b.length; i > 0; i -= 2) limbs.push(b[i - 1] | (i >= 2 ? b[i - 2] << 8 : 0));
+    while (limbs.length > 1 && limbs[limbs.length - 1] === 0) limbs.pop();
+    return limbs.length ? limbs : [0];
+}
+function opensslPow(base, exp, mod) {
+    var dh = crypto.createDiffieHellman(limbsToBE(mod), limbsToBE(base));
+    dh.setPrivateKey(limbsToBE(exp));
+    return beToLimbs(dh.generateKeys());
+}
+var engine = null;
+function selfTest() {
+    try {
+        var n = Buffer.concat([crypto.createHash('sha512').update('coding pow self-test 1').digest(),
+            crypto.createHash('sha512').update('coding pow self-test 2').digest()]);
+        n[0] |= 0x80;
+        n[n.length - 1] |= 1;
+        var mod = beToLimbs(n), x = beToLimbs(crypto.createHash('sha256').update('coding pow self-test x').digest());
+        var e = [1, 1]; // 0x10001
+        return limbsToBE(opensslPow(x, e, mod), 128).equals(limbsToBE(limbPow(x, e, mod), 128));
+    } catch (err) {
+        return false;
+    }
+}
+function powEngine() {
+    if (HAS_BIGINT) return 'bigint';
+    if (engine === null) engine = selfTest() ? 'openssl' : 'limbs';
+    return engine;
+}
 function modPow(base, exp, mod) {
     if (HAS_BIGINT) {
         var res = BigInt(1), b = base % mod, e = exp;
@@ -83,6 +133,16 @@ function modPow(base, exp, mod) {
         }
         return res;
     }
+    if (powEngine() === 'openssl') {
+        try {
+            return opensslPow(base, exp, mod);
+        } catch (err) {
+            // this call only: the limb code answers
+        }
+    }
+    return limbPow(base, exp, mod);
+}
+function limbPow(base, exp, mod) {
     var resArr = [1], bArr = bnMulMod(base, [1], mod);
     for (var i = 0; i < exp.length; i++) {
         for (var bit = 0; bit < 16; bit++) {
@@ -145,4 +205,12 @@ function signL3Seed(seedBuf, l3KeyObj, btldHex, userId) {
     return Buffer.concat([hdr, wordSwap(bigToBytesLE(s, modLen))]);
 }
 
-module.exports = { signCafd, verifyCafd, signL3Seed, HAS_BIGINT };
+/* tests: one power by a named engine, on hex numbers (big-endian, as long as the modulus) */
+function powHex(baseHex, expHex, modHex, how) {
+    var b = hexToLimbs(baseHex), e = hexToLimbs(expHex), m = hexToLimbs(modHex);
+    var r = how === 'openssl' ? opensslPow(b, e, m) : limbPow(b, e, m);
+    return limbsToBE(r, Math.ceil(modHex.length / 2)).toString('hex');
+}
+function resetEngine() { engine = null; }
+
+module.exports = { signCafd, verifyCafd, signL3Seed, HAS_BIGINT, powEngine, _powHex: powHex, _resetEngine: resetEngine };

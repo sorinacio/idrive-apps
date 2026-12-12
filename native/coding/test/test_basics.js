@@ -41,6 +41,54 @@ const BDC_SVK = Buffer.from('010100162504288a001b010000100000000100004159' + '0d
         const blk = Buffer.alloc(16); Buffer.from('00005F9E', 'hex').copy(blk, 4); seed.copy(blk, 8);
         ok(crypto.verifyCafd(blk, crypto.signL3Seed(seed, k, '00005F9E', 0), k));
     });
+    await test('RSA power: OpenSSL (through DH) and the 16-bit limb code give the same answer', () => {
+        const x = nodeCrypto.createHash('sha256').update('x').digest('hex');
+        const a = crypto._powHex(x, k.private_exponent_hex, k.modulus_hex, 'openssl');
+        eq(a, crypto._powHex(x, k.private_exponent_hex, k.modulus_hex, 'limbs'));
+        eq(crypto._powHex(a, '03', k.modulus_hex, 'openssl'), crypto._powHex(a, '03', k.modulus_hex, 'limbs'));
+        eq(crypto._powHex(a, '03', k.modulus_hex, 'openssl').replace(/^0+/, ''), x.replace(/^0+/, ''), 'x^d^3 = x');
+    });
+    await test('RSA power engine: BigInt when there is one, else OpenSSL after its self-test', () => {
+        eq(crypto.powEngine(), crypto.HAS_BIGINT ? 'bigint' : 'openssl');
+    });
+    await test('RSA power engine: OpenSSL failing or wrong → the limb code, and signatures stay right', () => {
+        if (crypto.HAS_BIGINT) return;
+        const real = nodeCrypto.createDiffieHellman;
+        const content = nodeCrypto.randomBytes(64);
+        const good = crypto.signCafd(content, k);
+        try {
+            nodeCrypto.createDiffieHellman = () => { throw new Error('no DH'); };
+            crypto._resetEngine();
+            eq(crypto.powEngine(), 'limbs');
+            eq(crypto.signCafd(content, k), good);
+            nodeCrypto.createDiffieHellman = function () {
+                const dh = real.apply(nodeCrypto, arguments);
+                return { setPrivateKey: (b) => dh.setPrivateKey(b), generateKeys: () => { const o = dh.generateKeys(); o[o.length - 1] ^= 1; return o; } };
+            };
+            crypto._resetEngine();
+            eq(crypto.powEngine(), 'limbs', 'a wrong self-test answer');
+            eq(crypto.signCafd(content, k), good);
+        } finally {
+            nodeCrypto.createDiffieHellman = real;
+            crypto._resetEngine();
+        }
+        eq(crypto.powEngine(), 'openssl');
+        eq(crypto.signCafd(content, k), good);
+    });
+    await test('RSA power engine: one OpenSSL call that throws falls back to the limb code for that call', () => {
+        if (crypto.HAS_BIGINT) return;
+        const real = nodeCrypto.createDiffieHellman;
+        const content = nodeCrypto.randomBytes(64);
+        const good = crypto.signCafd(content, k);
+        eq(crypto.powEngine(), 'openssl');
+        try {
+            nodeCrypto.createDiffieHellman = () => { throw new Error('refused this one'); };
+            eq(crypto.signCafd(content, k), good);
+            ok(crypto.verifyCafd(content, good, k));
+        } finally {
+            nodeCrypto.createDiffieHellman = real;
+        }
+    });
     await test('SVK of the BDC: BTLD and the 7 CAFDs', () => {
         const s = svk.parseSvk(BDC_SVK);
         eq(s.btld, '00005F9E');
