@@ -5,13 +5,15 @@
     "type": "OnlineApp",
     "name": "robertn_coding",
     "vendor": "sorinacio",
-    "version": "0.1.0",
+    "version": "0.1.1",
     "defaultLanguage": "en_GB",
     "uiDescriptions": [
       {
         "applicationFilePath": "./uiDescriptions/ID7/application.xml",
         "uiDescriptionFilePath": "./uiDescriptions/ID7/uiDescription.json",
-        "hmi": ["ID7"]
+        "hmi": [
+          "ID7"
+        ]
       }
     ],
     "stringBundleUuid": "08b2565e-0a1f-4c9d-8890-53428cd4da12",
@@ -20,8 +22,12 @@
       {
         "stringsPath": "./variantGroups/Common/texts",
         "resourcesPath": "./variantGroups/Common/images",
-        "hmi": ["ID7"],
-        "brands": ["BMW"]
+        "hmi": [
+          "ID7"
+        ],
+        "brands": [
+          "BMW"
+        ]
       }
     ],
     "entryPoints": [
