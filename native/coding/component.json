@@ -1,7 +1,7 @@
 {
   "id": "coding",
   "kind": "tool",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "license": "GPL-3.0-or-later",
   "title": "Coding",
   "description": "The Coding app's service: finds the car's modules, backs up their coding, codes them and restores them from backups. Needs IterioDev's comfort tool for the diagnostic link and a coding database pushed by tools/coding-export.",
