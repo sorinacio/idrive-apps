@@ -17,6 +17,7 @@ function setup(content) {
     const p = { customApps: path.join(dir, 'data', 'custom_apps.json'), deployLock: path.join(dir, 'lock'), oap: path.join(dir, 'oap') };
     fs.mkdirSync(path.join(dir, 'data'));
     fs.writeFileSync(p.customApps, content === undefined ? JSON.stringify(FILE, null, 2) + '\n' : content, { mode: 0o660 });
+    fs.chmodSync(p.customApps, 0o660);   /* whatever the umask */
     [[12245, { name: 'jap_sysmon', version: '1.0.6', mguAppStartType: 'autostart' }], [12221, { name: 'sys_monitor', version: '1.0.9' }],
         [12230, { name: 'robertn_waze_cluster', version: '0.6.26', mguAppStartType: 'autostart' }]].forEach((a) => {
         if (!fs.existsSync(p.oap)) fs.mkdirSync(p.oap);
