@@ -1,0 +1,24 @@
+{
+  "id": "app-startup",
+  "kind": "tool",
+  "version": "0.1.0",
+  "license": "GPL-3.0-or-later",
+  "title": "App startup",
+  "description": "The App startup app's service: switches automatic start off and on for apps from the Store (from the next start of the iDrive), and sets how much memory the head unit gives to apps, for now or at every start.",
+  "uninstallable": true,
+  "mguHmi": ["ID7"],
+  "files": [
+    { "path": "app_startup.js", "from": "app_startup.js", "mode": "0644" },
+    { "path": "service.js", "from": "service.js", "mode": "0644" },
+    { "path": "request.js", "from": "request.js", "mode": "0644" },
+    { "path": "apps.js", "from": "apps.js", "mode": "0644" },
+    { "path": "memory.js", "from": "memory.js", "mode": "0644" },
+    { "path": "deploylock.js", "from": "deploylock.js", "mode": "0644" },
+    { "path": "fsx.js", "from": "fsx.js", "mode": "0644" },
+    { "path": "paths.js", "from": "paths.js", "mode": "0644" },
+    { "path": "LICENSE", "from": "LICENSE", "mode": "0644" }
+  ],
+  "units": [ { "name": "app-startup.service", "from": "systemd/app-startup.service" } ],
+  "enable": [ { "unit": "app-startup.service", "target": "multi-user.target" } ],
+  "restart": [ "app-startup.service" ]
+}

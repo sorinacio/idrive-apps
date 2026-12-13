@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Unit]
+Description=app-startup: the App startup app's service (automatic start of Store apps, memory for apps)
+RequiresMountsFor=/var/opt
+After=local-fs.target oap-memory.service
+# The saved settings go in before the app manager reads custom_apps.json and starts the apps.
+Before=oapcontroller.service mgu-app-fallback.service
+
+[Service]
+# Root: it writes the app manager's custom_apps.json (under mgu-deploy's lock) and the apps' memory cgroup.
+ExecStartPre=-/usr/bin/node /var/opt/app-startup/current/app_startup.js boot
+ExecStart=/usr/bin/node --max-old-space-size=32 /var/opt/app-startup/current/app_startup.js run
+Restart=always
+RestartSec=5
+TimeoutStartSec=20
+Nice=10
+MemoryLimit=64M
+TasksMax=8
+LimitCORE=1
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
