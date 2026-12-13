@@ -9,16 +9,45 @@ const view = require('./view.js');
 const { isCritical } = require('./policy.js');
 const { writeJson, readJson, hex2 } = require('./fsx.js');
 
+/* The modules present. The tunnel to the car's modules takes one request at a time and, for an address nobody
+ * answers, stays busy about 3.3 s (see transport.js): a sweep of every address would take minutes, and one that does
+ * not wait loses the modules asked while the tunnel is busy (2 to 4 of 32 found on the car on 2026-12-13, with 300 ms
+ * per address). So one functional request (22 F1 50 to 0xDF) finds them: every module present answers within about
+ * a second. Each, then the addresses in o.known that did not answer it (earlier scans, the database), is read
+ * physically (22 F1 01, its SVK). Without any functional answer, every address from..to is asked in turn. */
 async function scan(t, o) {
     o = o || {};
     const from = o.from === undefined ? 0x01 : o.from, to = o.to === undefined ? 0xef : o.to;
+    const inRange = (a) => a >= from && a <= to;
+    const heard = t.broadcast ? (await t.broadcast(0x22, [0xf1, 0x50], { windowMs: o.windowMs })).map((x) => x.addr).filter(inRange) : [];
+    let list;
+    if (heard.length) {
+        list = heard.concat((o.known || []).filter((a) => inRange(a) && heard.indexOf(a) < 0));
+        list = list.filter((a, i) => list.indexOf(a) === i).sort((a, b) => a - b);
+    } else {
+        list = [];
+        for (let a = from; a <= to; a++) list.push(a);
+    }
     const found = [];
-    for (let a = from; a <= to; a++) {
-        const u = await t.send(a, 0x22, [0xf1, 0x01], { timeoutMs: o.timeoutMs || 300 });
+    for (const a of list) {
+        const u = await t.send(a, 0x22, [0xf1, 0x01], { timeoutMs: o.timeoutMs });
         if (o.onProgress) o.onProgress(a, from, to);
         if (u) found.push({ addr: a, svk: u[0] === 0x62 ? Buffer.from(u.slice(3)) : null });
+        else if (heard.indexOf(a) >= 0) found.push({ addr: a, svk: null });   /* present: inspect asks again */
     }
     return found;
+}
+
+/* The car's VIN, from the first module that gives one, the BDC first: a module that answers F190 with nothing
+ * (the ACSM does) then still gets its baseline, whatever its address. */
+async function carVin(t, addrs) {
+    const order = addrs.indexOf(0x40) >= 0 ? [0x40].concat(addrs.filter((a) => a !== 0x40)) : addrs;
+    for (const a of order) {
+        const b = await mod.readDid(t, a, 'F190');
+        const v = b ? b.toString('latin1').replace(/[^\x20-\x7e]/g, '') : '';
+        if (v.length === 17) return v;
+    }
+    return null;
 }
 
 /* The digests a module's signatures may use: the database key says which (the exporter's md5 is only a default), so
@@ -141,11 +170,17 @@ async function discover(ctx, o) {
     o = o || {};
     const { p } = ctx;
     let found;
+    const known = readJson(path.join(p.state, 'car.json'), { modules: [] }).modules.map((k) => k.addr);
     if (o.full) {
-        found = await scan(ctx.t, { from: o.from, to: o.to, timeoutMs: o.timeoutMs, onProgress: o.onProgress });
+        const fromDb = ctx.db && ctx.db.addresses ? ctx.db.addresses() : [];
+        found = await scan(ctx.t, { from: o.from, to: o.to, timeoutMs: o.timeoutMs, windowMs: o.windowMs, onProgress: o.onProgress,
+            known: known.concat(fromDb) });
     } else {
-        const known = readJson(path.join(p.state, 'car.json'), { modules: [] }).modules;
-        found = known.map((k) => ({ addr: k.addr, svk: null }));
+        found = known.map((a) => ({ addr: a, svk: null }));
+    }
+    if (!ctx.vin && found.length) {
+        const v = await carVin(ctx.t, found.map((f) => f.addr));
+        if (v) ctx.vin = v;
     }
     const modules = [];
     for (const f of found) {

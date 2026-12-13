@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 'use strict';
 const EventEmitter = require('events');
-const { test, done, eq } = require('./t.js');
+const { test, done, eq, ok } = require('./t.js');
 const { createTransport } = require('../transport.js');
 
 /* a raw fake: `answers(line, t0)` returns the event lines to emit, for `call ` lines only (the `sub` line
@@ -64,6 +64,34 @@ function ev(addr, hex) {
         eq(seen, ['f26322', 'f46322']);
         eq(arrive.length, 2);
         eq(arrive[1] >= 45 && arrive[1] >= answered1 - 5, true);
+    });
+    /* the tunnel's own frame for a request nobody answered, as the car sent it on 2026-12-13 */
+    const END = 'ev 0xf8a6 0x8001 00000005f0f27f3125000500000000';
+    await test('the tunnel\'s end frame ends the wait with null at once', async () => {
+        const t = createTransport({ hmictl: 'x', startMs: 0, replyMs: 3000, spawn: rawSpawn(() => [{ e: END, at: 20 }]) });
+        const t0 = Date.now();
+        eq(await t.send(0x05, 0x22, [0xf1, 0x01]), null);
+        ok(Date.now() - t0 < 1000, 'ended by the frame, not the timeout');
+    });
+    await test('an answer that does not repeat the DID asked is not taken (a late answer to an earlier read)', async () => {
+        const t = createTransport({ hmictl: 'x', startMs: 0, replyMs: 60, spawn: rawSpawn(() => [ev(0x40, '62f18601')]) });
+        eq(await t.send(0x40, 0x22, [0x30, 0x70]), null);
+        const t2 = createTransport({ hmictl: 'x', startMs: 0, replyMs: 60, spawn: rawSpawn(() => [ev(0x40, '62f18601'), ev(0x40, '62307001')]) });
+        eq((await t2.send(0x40, 0x22, [0x30, 0x70])).toString('hex'), '62307001');
+        const t3 = createTransport({ hmictl: 'x', startMs: 0, replyMs: 60, spawn: rawSpawn(() => [ev(0x40, '7f2231')]) });
+        eq((await t3.send(0x40, 0x22, [0x30, 0x70])).toString('hex'), '7f2231');
+    });
+    await test('broadcast: one request to 0xDF, every answer but "pending", in address order, until the end frame', async () => {
+        const lines = [];
+        const spawn = rawSpawn((l) => { lines.push(l); return [ev(0x63, '62f150aa'), ev(0x12, '7f2278'), ev(0x40, '62f150bb'), { e: END, at: 30 }]; });
+        const t = createTransport({ hmictl: 'x', startMs: 0, spawn });
+        const r = await t.broadcast(0x22, [0xf1, 0x50]);
+        eq(r.map((x) => [x.addr, x.uds.toString('hex')]), [[0x40, '62f150bb'], [0x63, '62f150aa']]);
+        eq(lines, ['call 0xf8a6 128 1 1 f2df2200000200000002f150' + '00']);
+        const t1 = Date.now();
+        const t2 = createTransport({ hmictl: 'x', startMs: 0, spawn: rawSpawn(() => [ev(0x40, '62f150bb')]) });
+        eq((await t2.broadcast(0x22, [0xf1, 0x50], { windowMs: 80 })).map((x) => x.addr), [0x40]);
+        ok(Date.now() - t1 < 1000, 'no end frame: windowMs ends it');
     });
     await test('child exit while a request is pending resolves null; later sends resolve null at once', async () => {
         const spawn = rawSpawn(() => []);

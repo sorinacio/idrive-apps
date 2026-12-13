@@ -44,6 +44,7 @@ function makeModule(addr, m) {
         if (sid === 0x22) {
             if (did === 'F101') return Buffer.concat([Buffer.from([0x62, 0xf1, 0x01]), svkFor(m)]);
             if (did === 'F190') return Buffer.concat([Buffer.from([0x62, 0xf1, 0x90]), m.vin]);
+            if (did === 'F150') return Buffer.from([0x62, 0xf1, 0x50, 0x01, 0x02, 0x03]);
             if (did === 'F186') return Buffer.from([0x62, 0xf1, 0x86, session]);
             if (did === '37FE') return Buffer.concat([Buffer.from([0x62, 0x37, 0xfe]), m.cps]);
             return m.pages[did] ? Buffer.concat([Buffer.from([0x62]), d.slice(0, 2), m.pages[did]]) : nrc(0x31);
@@ -110,13 +111,23 @@ function ev(addr, uds) {
     return 'ev 0xf8a6 0x8001 ' + Buffer.concat([len, f, Buffer.alloc(4)]).toString('hex');
 }
 
-function createCar(modules) {
+/* the tunnel's own end of a request nobody answered (f0 f2 7f 31 25) */
+function endFrame() {
+    const f = Buffer.from('f0f27f3125', 'hex');
+    const len = Buffer.alloc(4); len.writeUInt32BE(f.length);
+    return 'ev 0xf8a6 0x8001 ' + Buffer.concat([len, f, Buffer.from('000500000000', 'hex')]).toString('hex');
+}
+
+/* o.functional false: no module answers 0xDF (an older head unit); o.endFrames false: an absent address is only silent */
+function createCar(modules, o) {
+    o = o || {};
     const sims = {};
     Object.keys(modules).forEach((a) => { sims[a] = makeModule(Number(a), modules[a]); });
     const log = [];
     function spawn() {
         const child = new EventEmitter();
         child.stdout = new EventEmitter();
+        const emit = (s) => setImmediate(() => child.stdout.emit('data', s + '\n'));
         child.stdin = {
             write(text) {
                 text.split('\n').filter(Boolean).forEach((line) => {
@@ -124,8 +135,18 @@ function createCar(modules) {
                     if (!m) return;
                     const addr = parseInt(m[2], 16), sid = parseInt(m[3], 16), data = Buffer.from(m[4], 'hex');
                     log.push(('0' + addr.toString(16)).slice(-2) + ' ' + m[3] + m[4]);
+                    if (addr === 0xdf) {   /* functional: each module's positive answer (negative ones are suppressed), then the end */
+                        if (o.functional !== false) {
+                            Object.keys(sims).forEach((a) => {
+                                const u = sims[a].answer(sid, data);
+                                if (u && u[0] !== 0x7f) emit(ev(Number(a), u));
+                            });
+                        }
+                        if (o.endFrames !== false) setTimeout(() => child.stdout.emit('data', endFrame() + '\n'), 3);
+                        return;
+                    }
                     const sim = sims[addr];
-                    if (!sim) return;
+                    if (!sim) { if (o.endFrames !== false) emit(endFrame()); return; }
                     if (modules[addr].pending78 && sid === 0x2e) {
                         setImmediate(() => child.stdout.emit('data', ev(addr, Buffer.from([0x7f, sid, 0x78])) + '\n'));
                     }
@@ -140,4 +161,4 @@ function createCar(modules) {
     }
     return { spawn, modules, log };
 }
-module.exports = { createCar, sysOf, contentOf, ERASED };
+module.exports = { createCar, sysOf, contentOf, ERASED, endFrame };

@@ -31,6 +31,10 @@ function openDb(dir) {
             for (const id of cafdIds || []) if (ecus.cafd_ecu[id]) return ecus.cafd_ecu[id];
             return ecus.addresses[hex2(addr)] || ecus.addresses[hex2(addr).toLowerCase()] || null;
         },
+        /* the module addresses the database names: a scan asks them even when they miss the functional request */
+        addresses() {
+            return Object.keys(ecus.addresses).map((k) => parseInt(k, 16)).filter((a) => a > 0 && a < 0xff);
+        },
         catalog() { return catalog; }
     };
 }

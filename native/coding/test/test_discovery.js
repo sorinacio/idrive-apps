@@ -14,16 +14,49 @@ const backup = require('../backup.js');
 const { key } = require('./fixed_keys.js');
 const zlib = require('zlib');
 
-function setup(carOpts) {
+function setup(carOpts, tunnelOpts, edit) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'coding-root-'));
     const p = paths({ CODING_ROOT: root, CODING_RUN: path.join(root, 'run'), CODING_LOCK: path.join(root, 'lock') });
     const fx = makeDb(p.db);
-    const car = createCar(fx.car(carOpts));
+    const mods = fx.car(carOpts);
+    if (edit) edit(mods);
+    const car = createCar(mods, tunnelOpts);
     const t = createTransport({ hmictl: 'x', spawn: car.spawn, startMs: 0, replyMs: 40 });
     return { p, car, ctx: { t, db: openDb(p.db), p, log: () => {}, now: () => new Date(Date.UTC(2026, 11, 12, 11, 0, 0)) } };
 }
 
 (async () => {
+    await test('the scan asks 0xDF once, then reads each module heard and each known address that was not', async () => {
+        const { car, ctx } = setup();
+        const found = await discovery.scan(ctx.t, { known: [0x12, 0x40] });
+        eq(found.map((f) => [f.addr, !!f.svk]), [[0x29, true], [0x40, true], [0x63, true]]);
+        eq(car.log, ['df 22f150', '12 22f101', '29 22f101', '40 22f101', '63 22f101']);
+    });
+    await test('no functional answer (an older head unit): every address from..to is asked in turn', async () => {
+        const { car, ctx } = setup(null, { functional: false });
+        const found = await discovery.scan(ctx.t, { from: 0x3e, to: 0x41 });
+        eq(found.map((f) => f.addr), [0x40]);
+        eq(car.log, ['df 22f150', '3e 22f101', '3f 22f101', '40 22f101', '41 22f101']);
+    });
+    await test('a module heard at 0xDF that misses its SVK read is still inspected', async () => {
+        const { ctx } = setup();
+        const t = ctx.t, send = t.send.bind(t);
+        let missed = false;   /* the first SVK read of 0x29 goes unanswered */
+        const lossy = Object.assign(Object.create(t), {
+            send: (a, sid, d, o) => (a === 0x29 && d[1] === 0x01 && !missed ? (missed = true, Promise.resolve(null)) : send(a, sid, d, o)) });
+        const found = await discovery.scan(lossy, {});
+        eq(found.map((f) => [f.addr, !!f.svk]), [[0x29, false], [0x40, true], [0x63, true]]);
+    });
+    await test('a module that answers F190 with nothing, below the BDC, gets its baseline with the BDC\'s VIN', async () => {
+        const { p, ctx } = setup(null, null, (mods) => {
+            mods[0x01] = Object.assign({}, mods[0x63], { vin: Buffer.alloc(0), refuse: false });
+            delete mods[0x63];
+        });
+        const r = await discovery.discover(ctx, { full: true });
+        eq(r.modules.map((m) => [m.addr, m.state]), [[0x01, 'ready'], [0x29, 'unknown'], [0x40, 'ready']]);
+        eq(r.modules[0].vin, 'WBATESTVIN0TEST01');
+        eq(backup.list(p).map((b) => [b.addr, b.kind]), [[0x01, 'baseline'], [0x40, 'baseline']]);
+    });
     await test('full scan finds 0x29, 0x40, 0x63 and classifies them; reads only', async () => {
         const { p, car, ctx } = setup();
         const r = await discovery.discover(ctx, { full: true, from: 0x20, to: 0x70, timeoutMs: 20 });
