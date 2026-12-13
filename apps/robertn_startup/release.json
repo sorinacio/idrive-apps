@@ -1,0 +1,1 @@
+{"build":"node tools/build.js","requires":{"app-startup":"next"},"uninstallable":true,"mguHmi":["ID7"]}
