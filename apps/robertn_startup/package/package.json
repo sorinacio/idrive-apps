@@ -2,18 +2,23 @@
   "name": "robertn_startup",
   "version": "0.1.0",
   "description": "Switches automatic start off and on for apps from the Store, and sets how much memory the head unit gives to apps.",
+  "main": "javascript/app.js",
   "private": false,
-  "main": "javascript/runner.js",
+  "author": "sorinacio",
+  "license": "GPL-3.0-or-later",
+  "engines": {
+    "node": ">=8.7.0"
+  },
   "oapAppSettings": {
-    "maxDiskUsage": 10485760,
-    "cpuLimit": 50,
-    "memoryThresholdKB": 102400,
-    "priority": "PRIO_MEDIUM",
+    "maxDiskUsage": 20971520,
+    "cpuLimit": 60,
+    "memoryThresholdKB": 196608,
+    "priority": "PRIO_LOW",
     "visibility": "FOREGROUND",
     "latencyClass": "FOREGROUND",
     "loggingId": "APST",
     "userLoginRequired": false,
-    "backgroundPriority": 150,
+    "backgroundPriority": 200,
     "someipManifest": "manifest.json"
   },
   "files": [
@@ -27,19 +32,5 @@
     "CHANGELOG.md",
     "LICENSE"
   ],
-  "dependencies": {
-    "oap-sdk": "24.10.2"
-  },
-  "engines": {
-    "node": ">=8.7.0"
-  },
-  "keywords": [
-    "node",
-    "BMW",
-    "Online",
-    "ConnectedDrive"
-  ],
-  "author": "sorinacio",
-  "license": "GPL-3.0-or-later",
   "mguLocalOnly": true
 }

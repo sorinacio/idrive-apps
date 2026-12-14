@@ -1,20 +1,64 @@
 {
   "proxies": {
-    "de.bmw.infotainment.telematic.oapcontroller.OAPController": "*",
-    "de.bmw.infotainment.hmi.remote.RemoteHmi": "*",
-    "de.bmw.infotainment.hmi.remote.RemoteHmiApplication": "*",
     "de.bmw.infotainment.hmi.entrypoint.EntryPoint": "*",
     "de.bmw.infotainment.hmi.entrypoint.EntryPointManager": "*",
-    "de.bmw.infotainment.hmi.resourcemanagement.ResourceManager": "*",
+    "de.bmw.infotainment.hmi.remote.RemoteHmi": "*",
+    "de.bmw.infotainment.hmi.remote.RemoteHmiApplication": "*",
     "de.bmw.infotainment.hmi.resourcemanagement.ResourceBundle": "*",
+    "de.bmw.infotainment.hmi.resourcemanagement.ResourceManager": "*",
     "de.bmw.infotainment.hmi.resourcemanagement.StringBundle": "*",
-    "de.bmw.infotainment.hmi.hmicontext.HMIContext": {
-      "instances": [
-        "HMI_CID"
-      ],
+    "de.bmw.infotainment.hmi.usecasemanagement.UseCaseInstance": "*",
+    "de.bmw.infotainment.hmi.usecasemanagement.UseCaseProvider": "*",
+    "de.bmw.infotainment.hmi.usecasemanagement.UseCaseRegistry": {
       "attributes": {
-        "currentDisplayLanguage": "rs"
-      }
+        "useCaseIds": "r"
+      },
+      "broadcasts": [
+        "registryUpdate"
+      ],
+      "instances": "*",
+      "methods": [
+        "getProvider"
+      ]
+    },
+    "de.bmw.infotainment.lifecycle.lifecycle.Lifecycle": {
+      "attributes": {
+        "powerStateDetailed": "rs"
+      },
+      "instances": "Front"
+    },
+    "de.bmw.infotainment.personalization.SessionManager": "*",
+    "de.bmw.infotainment.personalization.UserAccount": {
+      "attributes": {
+        "firstName": "rs",
+        "gcid": "rs",
+        "id": "r",
+        "name": "rs",
+        "type": "r"
+      },
+      "broadcasts": [
+        "requestUpdateConnectedDriveCredentials"
+      ],
+      "instances": "*"
+    },
+    "de.bmw.infotainment.dataprivacy.privacysettings.PrivacySettings": {
+      "attributes": {
+        "allSettings": "rs"
+      },
+      "instances": "1",
+      "methods": [
+        "addOrUpdateSetting",
+        "setDynamicAvailable",
+        "setDynamicEnable"
+      ]
+    },
+    "de.bmw.infotainment.telematic.oap.AppBookmarks": {
+      "instances": [
+        "${userId}"
+      ],
+      "methods": [
+        "registerBookmark"
+      ]
     },
     "de.bmw.infotainment.telematic.oap.PrivateEntryPoint": {
       "instances": [
@@ -25,14 +69,6 @@
         "unregisterEntryPoint",
         "setSelected",
         "setAvailability"
-      ]
-    },
-    "de.bmw.infotainment.telematic.oap.AppBookmarks": {
-      "instances": [
-        "${userId}"
-      ],
-      "methods": [
-        "registerBookmark"
       ]
     },
     "de.bmw.infotainment.telematic.oap.WakeUpOnDemand": {
@@ -51,37 +87,77 @@
         "stopOfferingService"
       ]
     },
+    "de.bmw.infotainment.telematic.oapcontroller.OAPController": "*",
+    "de.bmw.infotainment.hmi.entrypoint2.EntryPoint2": "*",
+    "de.bmw.infotainment.hmi.entrypoint2.EntryPointManager2": "*",
+    "de.bmw.infotainment.hmi.remote2.RemoteHmi2": "*",
+    "de.bmw.infotainment.hmi.remote2.RemoteHmiApplication2": "*",
+    "de.bmw.infotainment.hmi.resourcemanagement2.ResourceManager2": "*",
+    "de.bmw.infotainment.hmi.resourcemanagement2.ResourceBundle2": "*",
+    "de.bmw.infotainment.hmi.resourcemanagement2.StringBundle2": "*",
+    "de.bmw.infotainment.hmi.usecasemanagement.UseCaseContext": "*",
+    "de.bmw.infotainment.telematic.oap.PrivateEntryPoint2": {
+      "instances": [
+        "${userId}"
+      ],
+      "methods": [
+        "genericMethod"
+      ]
+    },
     "de.bmw.infotainment.telematic.provisioning.Provisioning": {
-      "instances": "1",
       "broadcasts": [
         "provisioningDataJSON"
       ],
+      "instances": "1",
       "methods": [
         "getValueJSON",
         "setFilterForProvisioningData"
       ]
     },
-    "de.bmw.infotainment.vehicle.Vehicle": "*",
-    "de.bmw.infotainment.vehicle.Vehicle2": {
-      "instances": [
-        "1"
-      ],
+    "de.bmw.infotainment.vehicle.Vehicle": {
       "attributes": {
-        "statusCarSpeed2": "rs"
+        "statusNewCurrentUnitsStatusExt": "rs"
+      },
+      "instances": "1"
+    },
+    "de.bmw.infrastructure.EnvironmentalInformation": {
+      "attributes": {
+        "UnitBN2020": "rs"
+      },
+      "instances": "1"
+    },
+    "org.genivi.nodestatemanager.Consumer": {
+      "broadcasts": [
+        "ShutdownEvents",
+        "SessionStateChanged"
+      ],
+      "instances": "NSMConsumer",
+      "methods": [
+        "LifecycleRequestComplete",
+        "RegisterShutdownClient",
+        "UnRegisterShutdownClient"
+      ]
+    },
+    "de.bmw.infotainment.KombiIF": {
+      "instances": "1",
+      "attributes": {
+        "statusShowTimeDate": "rs"
       }
     },
-    "de.bmw.infrastructure.EnvironmentalInformation": "*",
-    "de.bmw.infotainment.certification.Certification": "*",
-    "de.bmw.infotainment.personalization.SessionManager": {
-      "instances": "*",
-      "attributes": "*",
-      "broadcasts": [
-        "currentUserOnChange"
-      ]
+    "de.bmw.infotainment.controlelements.FrontCCU": {
+      "instances": "1",
+      "attributes": {
+        "statusRotaryEncoderState": "rs"
+      }
     }
   },
   "services": {
     "de.bmw.infotainment.telematic.oap.AppStatus": {
+      "instances": [
+        "${userId}"
+      ]
+    },
+    "de.bmw.infotainment.telematic.oap.TriggersControl": {
       "instances": [
         "${userId}"
       ]

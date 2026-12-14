@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<application>
+    <container id="1" type="state" widget="LT_State_Wide_List">
+        <layoutGroup id="10" name="List">
+            <property id="3" value="1"/>
+            <component id="2" type="label">
+                <property id="2" value="1"/>
+                <property id="3" value="0"/>
+            </component>
+            <component id="3" type="button" widget="LT_Button_MediaEntry_1Row">
+                <property id="2" value="1"/>
+                <property id="3" value="3"/>
+            </component>
+            <component id="4" type="button" widget="LT_Button_MediaEntry_1Row">
+                <property id="2" value="1"/>
+                <property id="3" value="3"/>
+            </component>
+            <component id="5" type="button" widget="LT_Button_MediaEntry_1Row">
+                <property id="2" value="1"/>
+                <property id="3" value="3"/>
+            </component>
+            <component id="6" type="button" widget="LT_Button_MediaEntry_1Row">
+                <property id="2" value="1"/>
+                <property id="3" value="3"/>
+            </component>
+            <component id="7" type="button" widget="LT_Button_MediaEntry_1Row">
+                <property id="2" value="1"/>
+                <property id="3" value="3"/>
+            </component>
+            <component id="990" type="label" widget="LT_ScrollLabel">
+                <property id="2" value="0"/>
+                <property id="3" value="0"/>
+            </component>
+        </layoutGroup>
+        <layoutGroup id="11" name="Titlebar">
+            <component id="9" type="title"/>
+        </layoutGroup>
+    </container>
+    <container id="12" type="state" widget="LT_State_Wide_List">
+        <layoutGroup id="18" name="List">
+            <property id="3" value="1"/>
+            <component id="13" type="button" widget="LT_Button_MediaEntry_1Row">
+                <property id="2" value="1"/>
+                <property id="3" value="3"/>
+            </component>
+            <component id="14" type="button" widget="LT_Button_MediaEntry_1Row">
+                <property id="2" value="1"/>
+                <property id="3" value="3"/>
+            </component>
+            <component id="15" type="button" widget="LT_Button_MediaEntry_1Row">
+                <property id="2" value="1"/>
+                <property id="3" value="3"/>
+            </component>
+            <component id="16" type="button" widget="LT_Button_MediaEntry_1Row">
+                <property id="2" value="1"/>
+                <property id="3" value="3"/>
+            </component>
+        </layoutGroup>
+        <layoutGroup id="19" name="Titlebar">
+            <component id="17" type="title"/>
+        </layoutGroup>
+    </container>
+</application>

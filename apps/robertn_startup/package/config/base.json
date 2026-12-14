@@ -1,1 +1,7 @@
-{}
+{
+  "rhmiLoadingEnabled": true,
+  "entryPointLoadingEnabled": true,
+  "settings": {
+    "robertn_startup": {}
+  }
+}
