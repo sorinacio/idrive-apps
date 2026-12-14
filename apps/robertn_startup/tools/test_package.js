@@ -1,40 +1,75 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 'use strict';
-/* The package files agree with each other.  node apps/robertn_startup/tools/test_package.js */
+/* node apps/robertn_startup/tools/test_package.js */
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
-const HERE = path.join(__dirname, '..');
-const read = (p) => fs.readFileSync(path.join(HERE, p), 'utf8');
-const json = (p) => JSON.parse(read(p));
+const cp = require('child_process');
+const { FILES, check } = require('../../../tools/kit_stage.js');
+const vendor = require('../../../tools/kit_vendor.js');
 
-const app = json('mgu-app.json');
-const pkg = json('package/package.json');
-const rhmi = json('package/rhmiData/application.json').application;
-const ui = json('package/rhmiData/uiDescriptions/ID7/uiDescription.json').containers['1'];
-const xml = read('package/rhmiData/uiDescriptions/ID7/application.xml');
+const APP = path.join(__dirname, '..');
+const PKG = path.join(APP, 'package');
+const json = (rel) => JSON.parse(fs.readFileSync(path.join(PKG, rel), 'utf8'));
+let failed = 0, passed = 0;
+function t(name, fn) {
+    try { fn(); passed++; } catch (e) { failed++; console.log('FAIL ' + name + '\n  ' + (e && e.stack || e)); }
+}
 
-assert.strictEqual(app.id, 'robertn_startup');
-assert.strictEqual(pkg.name, app.id);
-assert.strictEqual(rhmi.name, app.id);
-assert.strictEqual(pkg.version, app.version);
-assert.strictEqual(rhmi.version, app.version);
-assert.strictEqual(pkg.mguAppStartType, undefined, 'App startup itself starts only when opened');
-assert.strictEqual(ui.name, 'ST_OnlineApps_AppStartup');
-const names = Object.keys(ui.components).map((id) => ui.components[id].name).sort();
-const want = ['suStatus', 'suTitle'].concat(Array.from({ length: 12 }, (_, i) => 'suRow' + (i + 1))).sort();
-assert.deepStrictEqual(names, want);
-Object.keys(ui.components).forEach((id) => assert.ok(new RegExp('component id="' + id + '" type="' + ui.components[id].type + '"').test(xml), id));
-const texts = path.join(HERE, 'package/rhmiData/variantGroups/Common/texts');
-fs.readdirSync(texts).forEach((f) => assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(texts, f))), { SID_SU_TITLE: 'App startup' }, f));
-assert.ok(fs.existsSync(path.join(HERE, 'package/rhmiData/variantGroups/Common/images', rhmi.entryPoints[0].icon)));
-const uuids = [rhmi.uuid, rhmi.stringBundleUuid, rhmi.resourceBundleUuid, rhmi.entryPoints[0].uuid];
-['robertn_coding', 'robertn_coding_test', 'robertn_waze_cluster', 'robertn_wifi_ssh'].forEach((other) => {
-    const o = JSON.parse(fs.readFileSync(path.join(HERE, '..', other, 'package', 'rhmiData', 'application.json'))).application;
-    [o.uuid, o.stringBundleUuid, o.resourceBundleUuid, o.entryPoints[0].uuid].forEach((u) => assert.ok(uuids.indexOf(u) < 0, 'UUID shared with ' + other + ': ' + u));
+t('release.json: built by tools/build.js, needs the app-startup tool, iDrive 7', () => {
+    const r = JSON.parse(fs.readFileSync(path.join(APP, 'release.json'), 'utf8'));
+    assert.strictEqual(r.build, 'node tools/build.js');
+    assert.ok(r.requires && r.requires['app-startup'], 'requires app-startup');
+    assert.deepStrictEqual(r.mguHmi, ['ID7']);
+    assert.strictEqual(r.uninstallable, true);
 });
-const requires = json('release.json').requires;
-const service = JSON.parse(fs.readFileSync(path.join(HERE, '..', '..', 'native', 'app-startup', 'component.json'), 'utf8')).version;
-assert.deepStrictEqual(Object.keys(requires), ['app-startup']);
-assert.ok(requires['app-startup'] === 'next' || requires['app-startup'] === service);
-console.log('package OK');
+
+t('a kit app: no source package, no old shell', () => {
+    assert.ok(!fs.existsSync(path.join(APP, 'mgu-app.json')));
+    assert.ok(!fs.existsSync(path.join(APP, 'src')));
+});
+
+t('package.json: ours, local, started when opened, the kit\'s entry point', () => {
+    const p = json('package.json');
+    assert.strictEqual(p.name, 'robertn_startup');
+    assert.strictEqual(p.main, 'javascript/app.js');
+    assert.strictEqual(p.mguLocalOnly, true);
+    assert.strictEqual(p.license, 'GPL-3.0-or-later');
+    assert.strictEqual(p.mguAppStartType, undefined);
+    assert.deepStrictEqual(p.files, FILES);
+    assert.strictEqual(p.oapAppSettings.loggingId, 'APST');
+});
+
+t('one version everywhere the release writes it', () => {
+    const v = json('package.json').version;
+    assert.strictEqual(json('npm-shrinkwrap.json').version, v);
+    assert.strictEqual(json('rhmiData/application.json').application.version, v);
+    assert.strictEqual(json('javascript/kit/app-spec.json').version, v);
+});
+
+t('the modules: the app, its page and the kit; no oap-sdk', () => {
+    ['app.js', 'model.js', 'views.js', 'page.js', 'service.js', 'kit/mgu.js', 'kit/gauges.js'].forEach((f) =>
+        assert.ok(fs.existsSync(path.join(PKG, 'javascript', f)), f));
+    assert.ok(!fs.existsSync(path.join(PKG, 'node_modules')));
+});
+
+t('the title and the icon the Store shows', () => {
+    const app = json('rhmiData/application.json').application, ep = app.entryPoints[0];
+    assert.strictEqual(json('rhmiData/variantGroups/Common/texts/en_GB.json')[ep.textId], 'App startup');
+    const icon = fs.readFileSync(path.join(PKG, 'rhmiData', 'variantGroups', 'Common', 'images', ep.icon));
+    assert.strictEqual(icon.slice(0, 8).toString('hex'), '89504e470d0a1a0a');
+});
+
+t('the kit is upstream\'s', () => {
+    assert.deepStrictEqual(vendor.check(path.join(APP, '..', '..', 'kit')), []);
+});
+
+const python = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
+if (cp.spawnSync(python, ['--version']).status === 0) {
+    t('package/ is what ui/, ui-shared/ and kit/ make', () => assert.deepStrictEqual(check(APP), []));
+} else {
+    console.log('SKIP the stage check: no ' + python);
+}
+
+console.log(`${passed} passed, ${failed} failed`);
+process.exitCode = failed ? 1 : 0;
