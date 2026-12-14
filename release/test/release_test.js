@@ -469,6 +469,39 @@ test('writePlan: regex metacharacters in a required component id match literally
 });
 
 let failed = 0;
+test('stamp: a kit app\'s version goes into its kit spec too, written as the kit stage writes it', () => {
+    const r = versionRepo();
+    const dir = path.join(r.root, 'apps', 'robertn_k'), pkg = path.join(dir, 'package');
+    const put = (rel, o) => {
+        fs.mkdirSync(path.dirname(path.join(pkg, rel)), { recursive: true });
+        fs.writeFileSync(path.join(pkg, rel), JSON.stringify(o, null, 2) + '\n');
+    };
+    put('package.json', { name: 'robertn_k', version: '1.0.0', main: 'javascript/app.js',
+        files: ['javascript', 'rhmiData', 'package.json', 'npm-shrinkwrap.json', 'CHANGELOG.md'], mguLocalOnly: true });
+    put('npm-shrinkwrap.json', { name: 'robertn_k', version: '1.0.0', lockfileVersion: 1 });
+    put('rhmiData/application.json', { application: { name: 'robertn_k', version: '1.0.0', entryPoints: [] } });
+    put('javascript/kit/app-spec.json', { id: 'robertn_k', title: 'K', version: '1.0.0' });
+    fs.writeFileSync(path.join(pkg, 'javascript', 'app.js'), 'module.exports = 1;\n');
+    fs.writeFileSync(path.join(pkg, 'CHANGELOG.md'), '# Changelog\n\n## 1.0.0\n\nFirst.\n');
+    fs.writeFileSync(path.join(dir, 'release.json'), '{ "build": "true" }\n');
+    const g = (args) => cp.execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false']
+        .concat(args), { cwd: r.root, encoding: 'utf8' }).trim();
+    g(['add', '.']);
+    g(['commit', '-q', '-m', 'add robertn_k']);
+    g(['tag', 'robertn_k@1.0.0']);
+    fs.writeFileSync(path.join(pkg, 'javascript', 'app.js'), 'module.exports = 2;\n');
+    fs.writeFileSync(path.join(pkg, 'CHANGELOG.md'), '# Changelog\n\n## Unreleased\n\nNew page.\n\n## 1.0.0\n\nFirst.\n');
+    g(['add', '.']);
+    g(['commit', '-q', '-m', 'change robertn_k']);
+    assert.deepStrictEqual(r.stamp(['robertn_k']), ['robertn_k@1.0.1']);
+    ['package.json', 'npm-shrinkwrap.json', 'javascript/kit/app-spec.json'].forEach((rel) => {
+        const text = fs.readFileSync(path.join(pkg, rel), 'utf8');
+        assert.strictEqual(JSON.parse(text).version, '1.0.1', rel);
+        assert.strictEqual(text, JSON.stringify(JSON.parse(text), null, 2) + '\n', rel + ': as the kit stage writes it');
+    });
+    assert.strictEqual(JSON.parse(fs.readFileSync(path.join(pkg, 'rhmiData', 'application.json'), 'utf8')).application.version, '1.0.1');
+});
+
 tests.forEach((t) => {
     try {
         t.fn();

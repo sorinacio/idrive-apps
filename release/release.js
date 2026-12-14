@@ -594,7 +594,7 @@ function editJson(file, edit) {
 /* Writes a component's version into the tree at root: a tool's
  * component.json (and its versionFiles' VERSION = 'x.y.z'); an app's
  * mgu-app.json and its staged tree's package.json, npm-shrinkwrap.json and
- * rhmiData/application.json. */
+ * rhmiData/application.json, and a kit app's javascript/kit/app-spec.json. */
 function writeVersion(root, c, version) {
     const dir = path.join(root, c.dir);
     if (c.kind === 'tool') {
@@ -616,7 +616,9 @@ function writeVersion(root, c, version) {
     }
     [['package.json', (j) => { j.version = version; }],
         ['npm-shrinkwrap.json', (j) => { j.version = version; }],
-        [path.join('rhmiData', 'application.json'), (j) => { j.application.version = version; }]
+        [path.join('rhmiData', 'application.json'), (j) => { j.application.version = version; }],
+        // a kit app (tools/kit_stage.js): the kit's copy of its app.json
+        [path.join('javascript', 'kit', 'app-spec.json'), (j) => { j.version = version; }]
     ].forEach(([rel, edit]) => {
         const p = path.join(dir, c.tree, rel);
         if (fs.existsSync(p)) {
