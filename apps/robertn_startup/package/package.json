@@ -1,6 +1,6 @@
 {
   "name": "robertn_startup",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Switches automatic start off and on for apps from the Store, and sets how much memory the head unit gives to apps.",
   "main": "javascript/app.js",
   "private": false,

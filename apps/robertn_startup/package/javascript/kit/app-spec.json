@@ -1,7 +1,7 @@
 {
   "id": "robertn_startup",
   "title": "App startup",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "screens": [
     {
       "name": "MAIN",
