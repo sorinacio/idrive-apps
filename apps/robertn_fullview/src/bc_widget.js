@@ -132,13 +132,23 @@ function pageOf(name, d, tr) {
         [t('Electric'), ev === null || ev === 0 ? DASH : decimal(ev / 10) + ' kWh/100 km']] };
 }
 
-/* Every string pages can show, its words through tr (t by default), for
- * the glyphs. */
-function allTexts(tr) {
+/* The pages' titles and labels, their words through tr (t by default): the
+ * label font's glyphs. */
+function labelTexts(tr) {
     const t = tr || i18n.t;
-    const words = [t('Average consumption'), t('Range'), t('Trip'), t('Fuel'), t('Electric'), t('Total'), t('Battery'),
-        t('Distance'), t('Driving time'), t('Average speed')];
-    return words.concat([DASH, '0123456789.,: %', 'l/100 km', 'kWh/100 km', 'km/l', 'mpg', 'km/h']).join('');
+    return [t('Average consumption'), t('Range'), t('Trip'), t('Fuel'), t('Electric'), t('Total'), t('Battery'),
+        t('Distance'), t('Driving time'), t('Average speed')].join('');
+}
+
+/* Every value a page can show (numbers, units, the dash), the same in
+ * every language: the value font's glyphs. */
+function valueTexts() {
+    return [DASH, '0123456789.,: %', 'l/100 km', 'kWh/100 km', 'km/l', 'mpg', 'km/h'].join('');
+}
+
+/* Every string pages can show, its words through tr (t by default). */
+function allTexts(tr) {
+    return labelTexts(tr) + valueTexts();
 }
 
 class BcWidget extends EventEmitter {
@@ -299,5 +309,5 @@ class BcWidget extends EventEmitter {
     }
 }
 
-module.exports = { BcWidget, pageOf, allTexts, consumptionUnit, fuelText, PAGES, STATE_FILE, LIGHT, KOMBI, EFFICIENCY, BC_BIT,
-    CLICK_MAX_MS, LONG_MS, DASH };
+module.exports = { BcWidget, pageOf, allTexts, labelTexts, valueTexts, consumptionUnit, fuelText, PAGES, STATE_FILE, LIGHT, KOMBI,
+    EFFICIENCY, BC_BIT, CLICK_MAX_MS, LONG_MS, DASH };

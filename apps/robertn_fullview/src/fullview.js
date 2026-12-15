@@ -78,6 +78,7 @@ const WIDGET = { x: 1330, w: 330, title: 214, label: 256, value: 282, row: 80 };
 const WIDGET_LABEL_PX = 24;   /* the title's and the labels' em */
 const WIDGET_VALUE_PX = 32;   /* the values' */
 const WIDGET_GLYPHS = 32;     /* the most glyphs a widget line holds */
+const MAX_FONT_GLYPHS = 1024; /* a font's glyphs at most (cluster-render's PROTOCOL.md "Text") */
 const WIDGET_TITLE_RGBA = [0.71, 0.74, 0.78, 1];
 const WIDGET_LABEL_RGBA = [0.5, 0.72, 0.94, 1];
 /* What this app draws over the map (with the shadows): the safe area keeps
@@ -195,14 +196,39 @@ function dilate(g, r) {
     return { w, h, left: g.left - r, top: g.top - r, advance: g.advance, pixels: out };
 }
 
+/* Why glyph g, drawn at px pixels to the em, would not draw as a character:
+ * a bitmap far larger than the em or far from the pen (an outline read
+ * wrong), or a solid box half the em or more (no character the app draws
+ * is one: it would draw a block, and its shadow a dark one); '' when it
+ * draws as one. */
+function oddGlyph(g, px) {
+    if (!g || !g.w || !g.h) return '';
+    if (g.w > 3 * px || g.h > 3 * px || g.left < -2 * px || g.left > 3 * px || g.top < -3 * px || g.top > 2 * px)
+        return `${g.w}x${g.h} at ${g.left},${g.top}`;
+    if (g.w * 2 >= px && g.h * 2 >= px) {
+        let full = 0;
+        for (let i = 0; i < g.pixels.length; i++) if (g.pixels[i] >= 250) full++;
+        if (full >= 0.9 * g.w * g.h) return `a solid ${g.w}x${g.h} box`;
+    }
+    return '';
+}
+
 /* chars' glyphs and their shadow's as Font.fromGlyphs takes them (top from
  * the line's top), in a line just high enough, or null when the font lacks
- * one (missing: an array to collect those it lacks instead, skipped). */
-function speedGlyphs(font, ttf, px, chars, missing) {
+ * one (missing: an array to collect those it lacks instead, skipped). A
+ * glyph that would not draw as its character (oddGlyph) is left out when
+ * odd is an array (each one's char and why pushed there), else counts as
+ * missing. */
+function speedGlyphs(font, ttf, px, chars, missing, odd) {
     const gs = [];
     for (const ch of Array.from(new Set(Array.from(chars)))) {
         const g = ttf.glyph(font, ch, px);
-        if (!g) {
+        const bad = oddGlyph(g, px);
+        if (bad && odd) {
+            odd.push(`${ch} (${bad})`);
+            continue;
+        }
+        if (!g || bad) {
             if (!missing) return null;
             missing.push(ch);
             continue;
@@ -267,6 +293,7 @@ class FullView extends EventEmitter {
         this.layers = null;       /* { speed, speedShadow, unit, unitShadow } once made */
         this.shown = false;       /* the layers shown */
         this.hosted = false;      /* and the map hosted (once they are) */
+        this.logged = new Set();  /* the fonts' and lines' log lines already written */
         this.why = 'off';         /* why not shown, for the log */
         this.code = 'off';        /* the same, as WHY's key; '' while shown */
         this.hosting = null;      /* the map's host as cluster-render tells it ({ state, reason }); null: not told */
@@ -461,6 +488,37 @@ class FullView extends EventEmitter {
         this.hosting = null;
     }
 
+    /* A font of glyphs in a line `line` high, logged once with its glyphs
+     * and atlas; null, logged, when it cannot be made (past the service's
+     * 1024 glyphs a font, or an atlas past 2048x2048). */
+    _font(name, line, glyphs) {
+        let f = null, why = '';
+        if (glyphs.length > MAX_FONT_GLYPHS) why = `${glyphs.length} glyphs, more than ${MAX_FONT_GLYPHS}`;
+        else {
+            try {
+                f = this.text.Font.fromGlyphs(line, glyphs);
+            } catch (e) {
+                why = e.message;
+            }
+        }
+        const said = f ? `the ${name} font: ${f.glyphs.size} glyphs, line ${line}, atlas ${f.w}x${f.h}` :
+            `the ${name} font not made: ${why}`;
+        if (!this.logged.has(said)) {
+            this.logged.add(said);
+            this.log[f ? 'info' : 'warn'](`full view: ${said}`);
+        }
+        return f;
+    }
+
+    /* A font and its shadow's of gl (speedGlyphs()) as assets on the panel:
+     * { f, ref, s, sref, line }, or null (neither sent) when one cannot be
+     * made. */
+    _fontPair(name, gl) {
+        const f = this._font(name, gl.line, gl.glyphs), s = f && this._font(name + ' shadow', gl.line, gl.shadow);
+        if (!f || !s) return null;
+        return { f: f, ref: f.asset(this.cr, 'panel'), s: s, sref: s.asset(this.cr, 'panel'), line: gl.line };
+    }
+
     /* The layers, made once a connected service can draw them: the shadow
      * under the digits, the unit under the speed. Hidden until shown. The
      * font from the first of fontPaths that has the glyphs; none: tried
@@ -489,13 +547,15 @@ class FullView extends EventEmitter {
             this.fontTryAt = this.now() + FONT_RETRY_MS;
             return false;
         }
+        const d = this._fontPair('speed', g), un = d && this._fontPair('unit', u);
+        if (!d || !un) {
+            if (d) [d.ref, d.sref].forEach((r) => { if (r) this.cr.drop(r); });
+            this.fontError = 'its glyphs make no font';
+            this.fontTryAt = this.now() + FONT_RETRY_MS;
+            return false;
+        }
         this.fontError = '';
-        const { Font, Text } = this.text;
-        const fonts = (gl) => {
-            const f = Font.fromGlyphs(gl.line, gl.glyphs), s = Font.fromGlyphs(gl.line, gl.shadow);
-            return { f: f, ref: f.asset(this.cr, 'panel'), s: s, sref: s.asset(this.cr, 'panel'), line: gl.line };
-        };
-        const d = fonts(g), un = fonts(u);
+        const { Text } = this.text;
         /* a line as high as the font's, so each atlas pixel is a pixel; in the middle of its box */
         const layer = (font, ref, r, line, z, color, dx, dy) => new Text(this.cr, font, ref, { target: 'panel',
             klass: 'overlay', z: z, x: r.x + (dx || 0), y: r.y + Math.round((r.h - line) / 2) + (dy || 0), w: r.w, h: line,
@@ -513,39 +573,44 @@ class FullView extends EventEmitter {
         return true;
     }
 
-    /* The widget's layers for the display language: its words' glyphs and
-     * the values' in two sizes, each with a shadow, the pages' words in
-     * English where the font lacks a letter of the language's. Made again
-     * when the language changes. */
+    /* The widget's layers for the display language: the titles' and labels'
+     * glyphs (their words) and the values' (numbers and units, the same in
+     * every language), each font with a shadow, the pages' words in English
+     * where the font lacks a letter of the language's. A glyph that would
+     * not draw as its character (oddGlyph: a box) is left out, logged. Made
+     * again when the language changes. */
     _makeWidgetLayers() {
         if (!this.widget || !this.font || !this.cr) return;
         const lang = i18n.language();
         if (this.wl && this.wl.lang === lang) return;
         this._dropWidgetLayers();
-        const missing = [];
-        let chars = require('./bc_widget.js').allTexts();
+        const bc = require('./bc_widget.js');
+        const missing = [], odd = [];
         let english = false;
-        let lab = speedGlyphs(this.font, this.ttf, WIDGET_LABEL_PX, chars, missing);
+        let lab = speedGlyphs(this.font, this.ttf, WIDGET_LABEL_PX, bc.labelTexts(), missing, odd);
         if (missing.length) {
             english = true;
             this.log.info(`full view: the BMW font lacks ${missing.length} letters of ${lang}: the pages in English`);
             this.widget.english = true;
-            chars = require('./bc_widget.js').allTexts((w) => w);
-            lab = speedGlyphs(this.font, this.ttf, WIDGET_LABEL_PX, chars, []);
+            odd.length = 0;
+            lab = speedGlyphs(this.font, this.ttf, WIDGET_LABEL_PX, bc.labelTexts((w) => w), [], odd);
         } else {
             this.widget.english = false;
         }
-        const val = speedGlyphs(this.font, this.ttf, WIDGET_VALUE_PX, chars, []);
+        const val = speedGlyphs(this.font, this.ttf, WIDGET_VALUE_PX, bc.valueTexts(), [], odd);
+        const said = `glyphs left out of the pages: ${odd.join(', ')}`;
+        if (odd.length && !this.logged.has(said)) {
+            this.logged.add(said);
+            this.log.warn(`full view: ${said}`);
+        }
         if (!lab || !val) return;
-        const { Font, Text } = this.text;
-        const fonts = [];
-        const make = (gl) => {
-            const f = Font.fromGlyphs(gl.line, gl.glyphs), sh = Font.fromGlyphs(gl.line, gl.shadow);
-            const o = { f: f, ref: f.asset(this.cr, 'panel'), s: sh, sref: sh.asset(this.cr, 'panel'), line: gl.line };
-            fonts.push(o.ref, o.sref);
-            return o;
-        };
-        const L = make(lab), V = make(val);
+        const { Text } = this.text;
+        const L = this._fontPair('label', lab), V = L && this._fontPair('value', val);
+        const fonts = [].concat(L ? [L.ref, L.sref] : [], V ? [V.ref, V.sref] : []);
+        if (!L || !V) {
+            fonts.forEach((r) => { if (r) this.cr.drop(r); });
+            return;
+        }
         const black = [0, 0, 0, SHADOW.alpha], white = [1, 1, 1, 1];
         const texts = {};
         const line = (key, F, y, color) => {
@@ -583,8 +648,14 @@ class FullView extends EventEmitter {
         Object.keys(lines).forEach((k) => {
             if (this.wl.shown[k] === lines[k]) return;
             this.wl.shown[k] = lines[k];
-            this.wl.texts[k].set(lines[k]);
+            /* false: more glyphs than the layer holds, or wider than its rect (shown cut) */
+            const fits = this.wl.texts[k].set(lines[k]);
             this.wl.texts[k + 'Shadow'].set(lines[k]);
+            const said = `"${lines[k]}" does not fit its line (${WIDGET.w} px, ${WIDGET_GLYPHS} glyphs): shown cut`;
+            if (!fits && this.wl.texts[k].ref && !this.logged.has(said)) {
+                this.logged.add(said);
+                this.log.warn(`full view: ${said}`);
+            }
         });
     }
 
@@ -663,4 +734,4 @@ class FullView extends EventEmitter {
 
 module.exports = { FullView, APP, HOST, MAP, SPEED, UNIT, WIDGET, KEEP_OUT, WHY, FONT_COPIES, FONT_RETRY_MS, STALE_MS,
     MAP_LOST_MS, MAP_BACK_MS, SETTING_FILE, STATE_FILE, WAZE_STATUS, shownKmh, speedOf, mapShown, readSettings,
-    speedGlyphs, dilate, statusText, mapSizeRequest };
+    speedGlyphs, oddGlyph, dilate, statusText, mapSizeRequest };

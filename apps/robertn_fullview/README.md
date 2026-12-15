@@ -101,7 +101,11 @@ cluster: text layers in the head unit's BMW font, read at
 `/dev/shm/waze-on-cluster/BMWTARG.ttf` (patchd's, on a waze-on-cluster that
 makes one), then BMW's own path, again every 10 s while none can be read
 (`src/ttf_glyphs.js`). The pages' words are in the display language, in
-English where the font lacks its letters.
+English where the font lacks its letters. Each font (the digits, the unit,
+the pages' words and their values, each with its shadow) is an atlas of
+its own characters only; one the font would draw as a box (a glyph read
+wrong) is left out, and the log names it, with each font's glyphs and
+atlas size.
 
 **When.** On the whole cluster only while every one of these holds; else
 every layer is hidden and the host ended, so the map goes back to BMW's
@@ -169,11 +173,12 @@ node apps/robertn_fullview/tools/make_icon.js     # the tile icon
 ```
 
 The tests drive `fullview.js` with a fake cluster-render, Vehicle2, files and
-map-size hold (`test_fullview.js`), the on-board computer's pages and the BC
-button (`test_bc_widget.js`), the map-size request with fake connections and
-through a real socket with patchd's own request handling
-(`test_map_size.js`), the mask's curve against cluster-render's own and the
-safe area (`test_mask.js`), the app
+map-size hold, and the pages' fonts in every language on a TrueType font of
+the machine when it has one (`test_fullview.js`), the on-board computer's
+pages and the BC button (`test_bc_widget.js`), the map-size request with
+fake connections and through a real socket with patchd's own request
+handling (`test_map_size.js`), the mask's curve against cluster-render's
+own and the safe area (`test_mask.js`), the app
 itself against a fake SDK, a fake patchd and its page (`test_page.js`), the
 languages (`test_i18n.js`) and the package (`test_package.js`).
 

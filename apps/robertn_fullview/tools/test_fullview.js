@@ -25,9 +25,14 @@
  * (until the next hello), the connection lost (a service without host_mask
  * after it: not hosted again); a standstill (no change to tell) kept by the
  * polled reads; the BMW font tried at the fullview tool's copy, patchd's,
- * then BMW's own, again every FONT_RETRY_MS; the setting off: closed and
- * the map size given back, kept off; the line under the box for each state,
- * the host's own state included.
+ * then BMW's own, again every FONT_RETRY_MS; a glyph that would draw a box
+ * (oddGlyph) left out of the pages' fonts, logged, and the digits without a
+ * font; each font logged once with its glyphs and atlas; the setting off:
+ * closed and the map size given back, kept off; the line under the box for
+ * each state, the host's own state included; on a TrueType font of this
+ * machine: the pages' label and value fonts in every language inside their
+ * atlases and cluster-render's limits, each page's lines inside their
+ * layers.
  */
 const assert = require('assert');
 const fs = require('fs');
@@ -381,6 +386,27 @@ async function main() {
     ok(r.logs.some((l) => /warn: full view: the BMW font/.test(l)) && r.logs.some((l) => /the BMW font from \/dev\/shm\/waze-on-cluster/.test(l)),
         'and the log says so');
     fakeTtf.have = null;
+    ok(r.logs.some((l) => /info: full view: the speed font: 11 glyphs, line \d+, atlas \d+x\d+/.test(l)) &&
+        r.logs.some((l) => /the unit shadow font: 4 glyphs/.test(l)), 'each font logged with its glyphs and atlas');
+
+    /* ---- a glyph that would draw a box ---- */
+    const solid = (w, h, left, top) => ({ w, h, left: left || 0, top: top === undefined ? -h : top, advance: w + 2,
+        pixels: Buffer.alloc(w * h, 255) });
+    const stem = solid(4, 23);
+    eq([fv.oddGlyph(solid(18, 23), 32), fv.oddGlyph(solid(200, 40), 32), fv.oddGlyph(solid(10, 10, 0, 120), 32)],
+        ['a solid 18x23 box', '200x40 at 0,-40', '10x10 at 0,120'], 'a solid box half the em or more, a bitmap far past the em or the line: odd');
+    eq([fv.oddGlyph(stem, 32), fv.oddGlyph(solid(5, 5), 32), fv.oddGlyph(solid(10, 3), 32), fv.oddGlyph({ w: 0, h: 0 }, 32),
+        fv.oddGlyph(null, 32)], ['', '', '', '', ''], 'a stem (l), a dot, a dash, a blank: drawn');
+    const ringed = Object.assign(solid(18, 23), {});
+    for (let y = 5; y < 18; y++) for (let x = 5; x < 13; x++) ringed.pixels[y * 18 + x] = 0;
+    eq(fv.oddGlyph(ringed, 32), '', 'a glyph with a hole (0, 8): drawn');
+    const boxTtf = Object.assign({}, fakeTtf, {
+        glyph(font, ch, px) { return ch === 'W' ? solid(Math.round(px * 0.9), Math.round(px * 0.7)) : fakeTtf.glyph(font, ch, px); }
+    });
+    const odd = [];
+    const sg = fv.speedGlyphs({}, boxTtf, 32, 'kWh', [], odd);
+    eq([sg.glyphs.map((g) => g.char), odd], [['k', 'h'], ['W (a solid 29x22 box)']], 'left out of a font, told');
+    eq(fv.speedGlyphs({}, boxTtf, 32, 'kWh'), null, 'without a list for them: as a glyph the font lacks');
 
     /* ---- a real TrueType font, when this machine has one ---- */
     const fonts = ['/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf', '/usr/share/fonts/TTF/DejaVuSans.ttf',
@@ -396,6 +422,55 @@ async function main() {
         const f = text.Font.fromGlyphs(sg.line, sg.glyphs);
         ok(f.w <= 2048 && f.h <= 2048 && sg.glyphs.every((x) => x.top >= 0 && x.top + x.h <= sg.line), 'the digits fit their line and an atlas');
         eq(ttf.glyph(font, '\u{10fff0}', 84), null, 'a char the font lacks: none');
+        /* the pages' fonts in every language, as fullview.js makes them: inside
+         * their atlases and cluster-render's limits, every line of every page
+         * inside its layer */
+        const i18n = require(path.join(SRC, 'i18n.js'));
+        const bc = require(path.join(SRC, 'bc_widget.js'));
+        const LOCALES = require(path.join(SRC, 'locales.js'));
+        const big = { statusBordcomputerAverage: { consumptionAverage1BC1: 4094, speedAverage1BC1: 4094, statusUnitOfMeasurementConsumptionBC: 1 },
+            statusBordcomputerElectricData: { consumptionAverageElectricBC1: 4094 },
+            statusBordcomputerTravelData: { wayPassed: 65534, rideDurationHours: 4094, rideDurationMinutes: 59 },
+            statusRangeTankStatus: { range: 4094 }, displayRangeElectricVehicle: { displayRangeElectricVehicle: 4094 },
+            statusChargeOfBatteryHybrid: { displayChargingConditionHighVoltageStorage: 100 } };
+        const problems = [], wide = [];
+        [null].concat(LOCALES.map((l) => l.hmiLanguages[0])).forEach((hmi) => {
+            i18n.setHmiLanguage(hmi);
+            const lang = i18n.language(), missing = [], odd = [];
+            let words = null;
+            let lab = fv.speedGlyphs(font, ttf, 24, bc.labelTexts(), missing, odd);
+            if (missing.length) {
+                words = (w) => w;
+                lab = fv.speedGlyphs(font, ttf, 24, bc.labelTexts(words), [], odd);
+            }
+            const val = fv.speedGlyphs(font, ttf, 32, bc.valueTexts(), [], odd);
+            if (odd.length) problems.push(`${lang}: odd glyphs ${odd.join(', ')}`);
+            const fonts = {};
+            [['label', lab], ['value', val]].forEach(([name, gl]) => [['', gl.glyphs], [' shadow', gl.shadow]].forEach(([k, gs]) => {
+                const F = text.Font.fromGlyphs(gl.line, gs);
+                fonts[name + k] = F;
+                if (F.w > 2048 || F.h > 2048 || F.glyphs.size > 1024) problems.push(`${lang} ${name}${k}: ${F.glyphs.size} glyphs in ${F.w}x${F.h}`);
+                F.glyphs.forEach((g, code) => {
+                    if (g.x < 1 || g.y < 1 || g.x + g.w + 1 > F.w || g.y + g.h + 1 > F.h)
+                        problems.push(`${lang} ${name}${k}: ${String.fromCodePoint(code)} at ${g.x},${g.y} ${g.w}x${g.h} past its ${F.w}x${F.h} atlas`);
+                });
+            }));
+            if (/[0-9]/.test(Array.from(fonts.label.glyphs.keys()).map((c) => String.fromCodePoint(c)).join('')))
+                problems.push(`${lang}: digits in the label font`);
+            bc.PAGES.forEach((p) => {
+                const page = bc.pageOf(p, big, words);
+                [[page.title, 'label']].concat(page.rows.reduce((a, row) => a.concat([[row[0], 'label'], [row[1], 'value']]), []))
+                    .forEach(([s, which]) => {
+                        const F = fonts[which], m = F.measure(s, F.lineHeight, 0);
+                        const lacks = Array.from(s).filter((c) => !F.glyphs.has(c.codePointAt(0)));
+                        if (m.glyphs > 32 || lacks.length) problems.push(`${lang} ${p}: "${s}": ${m.glyphs} glyphs, lacks "${lacks.join('')}"`);
+                        if (m.width > fv.WIDGET.w) wide.push(`${lang} "${s}" ${Math.round(m.width)} px`);
+                    });
+            });
+        });
+        i18n.setHmiLanguage('ENGLISCH__UK');
+        eq(problems, [], 'the pages\' fonts inside their atlases and cluster-render\'s limits, every line\'s glyphs in its font');
+        if (wide.length) console.log(`(lines wider than the pages' ${fv.WIDGET.w} px in ${path.basename(fonts[0])}: ${wide.join('; ')})`);
     } else {
         console.log('(no TrueType font on this machine: the parser not checked)');
     }
