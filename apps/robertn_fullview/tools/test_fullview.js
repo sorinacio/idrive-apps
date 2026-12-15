@@ -13,21 +13,21 @@
  * Covers: on by default (no setting kept), off when kept off; the map size
  * held from the start while on, given back only when the setting goes off
  * (never for a hide); the map off on the cluster in Maps on cluster: not
- * connected; on: connected as the app, the mask made once cluster-render
- * has host_layers, text and render_state (the whole panel, the app's lowest
- * layer, hidden, the multiplying blend), the layers shown once
- * waze-on-cluster shows the phone's map and a speed was read, and the map
- * hosted on the panel (HOST, no mask fields) only once the mask is drawn,
- * ended while it is not; the speed as the stock speedometer reads it; back
- * to BMW's window, the map size kept, for each of: BMW's route guiding, the
- * phone's map not shown (after MAP_LOST_MS, and not back before
- * MAP_BACK_MS), no status from waze-on-cluster, no speed for STALE_MS, a
- * service without text, host_layers or render_state, the mask refused, the
- * connection lost; a standstill (no change to tell) kept by the polled
- * reads; the BMW font tried at the fullview tool's copy, patchd's, then
- * BMW's own, again every FONT_RETRY_MS; the setting off: closed and the map
- * size given back, kept off; the line under the box for each state, the
- * host's own state included.
+ * connected; on: connected as the app, nothing shown or hosted on a
+ * cluster-render without host_layers, host_mask or text, no effect layer of
+ * the app's at all, the layers shown once waze-on-cluster shows the phone's
+ * map and a speed was read, then the map hosted on the panel (HOST, with
+ * mask_mode 1 and mask_feather 52) under them, the host ended before they
+ * hide; the speed as the stock speedometer reads it; back to BMW's window,
+ * the map size kept, for each of: BMW's route guiding, the phone's map not
+ * shown (after MAP_LOST_MS, and not back before MAP_BACK_MS), no status
+ * from waze-on-cluster, no speed for STALE_MS, the masked host refused
+ * (until the next hello), the connection lost (a service without host_mask
+ * after it: not hosted again); a standstill (no change to tell) kept by the
+ * polled reads; the BMW font tried at the fullview tool's copy, patchd's,
+ * then BMW's own, again every FONT_RETRY_MS; the setting off: closed and
+ * the map size given back, kept off; the line under the box for each state,
+ * the host's own state included.
  */
 const assert = require('assert');
 const fs = require('fs');
@@ -53,15 +53,14 @@ class FakeCr extends EventEmitter {
         this.app = app;
         this.ready = false;
         this.hostLayers = true;
+        this.hostMask = true;
         this.texts = true;
-        this.renderState = true;
         this.refs = 1;
         this.layers = new Map();
         this.hosts = new Map();
-        this.sent = [];          /* host and unhost, in order */
+        this.sent = [];          /* host, unhost, show and hide, in order */
         this.connected = 0;
         this.closed = 0;
-        this.maskNext = 'shown'; /* the mask's state once made visible (the service's layer event) */
     }
     connect() { this.connected++; }
     close() { this.closed++; this.ready = false; }
@@ -73,11 +72,17 @@ class FakeCr extends EventEmitter {
     set(r, o) {
         const l = this.layers.get(r);
         if (!('visible' in o)) return;
+        if (l.visible !== o.visible) this.sent.push(o.visible ? 'show' : 'hide');
         l.visible = o.visible;
-        /* the service tells a layer's state later, never inside the call */
-        if (l.kind === 'effect') setImmediate(() => this.emit('layer', r, o.visible ? this.maskNext : 'hidden', ''));
     }
-    host(into, o) { this.sent.push('host'); this.hosts.set(o.target, Object.assign({ into }, o)); return true; }
+    host(into, o) {
+        this.sent.push('host');
+        /* as the client sends it: the mask only to a service whose hello has host_mask */
+        const m = Object.assign({ into }, o);
+        if (!this.hostMask) { delete m.mask_mode; delete m.mask_feather; }
+        this.hosts.set(o.target, m);
+        return true;
+    }
     unhost(t) { this.sent.push('unhost'); this.hosts.delete(t); }
     drop(r) { this.layers.delete(r); }
     hello(flags) { Object.assign(this, flags || {}); this.ready = true; this.emit('ready'); }
@@ -145,7 +150,7 @@ function rig(files) {
     return r;
 }
 
-/* On the whole cluster: cluster-render connected, the mask drawn, a speed read. */
+/* On the whole cluster: cluster-render connected, a speed read. */
 async function live(r) {
     r.view.start();
     await r.flush();
@@ -165,8 +170,10 @@ async function main() {
     eq(['showing', 'starting', 'idle', 'frozen', 'error', 'off', 'unsupported'].map((s) => fv.mapShown({ ev: 'status', state: s })),
         [true, true, false, false, false, false, false], 'the phone\'s map shown: showing, or starting (its layer waiting for its slot)');
     eq([fv.mapShown({ state: 'showing', bmw_route: 1 }), fv.mapShown(null)], [false, false], 'not while BMW\'s route guides; none without a status');
-    eq(fv.HOST, { target: 'map', x: 144, y: 76, w: 1632, h: 540, src_x: 0, src_y: 50, src_w: 1088, src_h: 360 },
-        'the host: the map\'s rows 50-410 at 1.5 times over the panel\'s middle, no mask fields');
+    eq(fv.HOST, { target: 'map', x: 144, y: 76, w: 1632, h: 540, src_x: 0, src_y: 50, src_w: 1088, src_h: 360,
+        mask_mode: 1, mask_feather: 52 },
+        'the host: the map\'s rows 50-410 at 1.5 times over the panel\'s middle, faded by cluster-render along the dials (feather 52)');
+    eq(mask.FEATHER, 52, 'the feather mask.js\'s curve is drawn at');
     eq([fv.SETTING_FILE.indexOf('/var/opt/public/oap/oap_'), /\/data\/fullview\.json$/.test(fv.SETTING_FILE)], [0, true],
         'the setting kept in the app\'s data folder');
     eq([fv.STATE_FILE, fv.WAZE_STATUS], ['/var/opt/waze-on-cluster/map.state.conf', '/run/waze-on-cluster/status.json'],
@@ -204,41 +211,28 @@ async function main() {
     r.view.start();
     await r.flush();
     let cr = FakeCr.last;
-    cr.hello({ renderState: false });
-    eq([r.code(), r.line(), cr.effects().length], ['old', 'Update Cluster renderer', 0], 'no render_state: an older cluster-render, no mask');
-    cr.hello({ renderState: true, texts: false });
+    r.send(50);
+    cr.hello({ hostMask: false });
+    eq([r.code(), r.line(), cr.hosts.size, cr.sent], ['old', 'Update Cluster renderer', 0, []],
+        'no host_mask: an older cluster-render, which would draw the map unmasked: nothing shown or hosted');
+    cr.hello({ hostMask: true, texts: false });
     eq(r.code(), 'old', 'no text: the same');
     cr.hello({ texts: true, hostLayers: false });
     eq(r.code(), 'old', 'no host_layers: the same');
+    r.now += fv.STALE_MS + 1;
     cr.hello({ hostLayers: true });
-    const effects = cr.effects();
-    eq(effects.length, 1, 'all three: the mask made');
-    const [maskRef, m] = effects[0];
-    eq([m.o.target, m.o.x, m.o.y, m.o.w, m.o.h, m.o.klass, m.visible], ['panel', 0, 0, 1920, 720, 'content', false],
-        'the mask: the whole panel, class content, hidden');
-    eq([m.o.blend_src, m.o.blend_dst, m.o.blend_src_alpha, m.o.blend_dst_alpha], ['zero', 'src_alpha', 'zero', 'src_alpha'],
-        'drawn multiplying what is under it, colour and alpha, by its alpha');
-    eq(m.o.fs, mask.MASK_FS, 'with the mask\'s shader');
-    eq([r.code(), r.line()], ['speed', 'No speed from the car'], 'connected, no speed: BMW\'s window');
-    eq([cr.hosts.size, cr.texts_().length], [0, 0], 'nothing hosted, no text made');
+    eq([r.code(), r.line()], ['speed', 'No speed from the car'], 'all three, no fresh speed: BMW\'s window');
+    eq([cr.hosts.size, cr.texts_().length, cr.effects().length], [0, 0, 0], 'nothing hosted, no text made, and no effect layer');
     let changes = 0;
     r.view.on('change', () => { changes++; });
-    cr.maskNext = 'waiting';
     r.send(50);
     ok(changes >= 1 && r.code() === '', 'a speed: shown, told');
-    eq(cr.shownCount(), 5, 'the mask, the speed, the unit and their shadows shown');
-    eq([cr.hosts.size, r.view.status().hosted], [0, false], 'the map not hosted before the mask is drawn');
-    eq(r.line(), 'Waiting: \u2014'.replace('\u2014', 'waiting'), 'the line: waiting');
-    await r.flush();
-    cr.emit('layer', maskRef, 'waiting', 'panel is taken');
-    eq([cr.hosts.size, r.line()], [0, 'Waiting: waiting: panel is taken'], 'the mask waiting: still not hosted, in cluster-render\'s words');
-    cr.emit('layer', maskRef + 100, 'shown', '');
-    eq(cr.hosts.size, 0, 'another layer\'s state is not the mask\'s');
-    cr.emit('layer', maskRef, 'shown', '');
-    cr.maskNext = 'shown';
+    eq(cr.shownCount(), 4, 'the speed, the unit and their shadows shown');
+    eq(cr.effects().length, 0, 'no mask layer of the app\'s: cluster-render masks the map as it draws it');
     const h = cr.hosts.get('map');
-    eq(h, Object.assign({ into: 'panel' }, fv.HOST), 'the mask drawn: the map hosted on the panel, at HOST');
-    ok(!Object.keys(h).some((k) => /^mask/.test(k)), 'no mask fields: the app masks it');
+    eq(h, Object.assign({ into: 'panel' }, fv.HOST), 'the map hosted on the panel, at HOST');
+    eq([h.mask_mode, h.mask_feather], [1, 52], 'with its mask: faded out along the dials by cluster-render');
+    eq(cr.sent, ['show', 'show', 'show', 'show', 'host'], 'hosted once its layers (the host\'s anchor) are shown');
     eq(r.line(), 'Waiting: \u2014', 'hosted, cluster-render not heard yet');
     cr.emit('hosting', 'map', { state: 'waiting', reason: 'panel is not on screen (off)' });
     eq(r.line(), 'Waiting: panel is not on screen (off)', 'a waiting host: cluster-render\'s reason');
@@ -246,10 +240,9 @@ async function main() {
     eq(r.view.status().hosting.state, 'waiting', 'another target\'s host: not this one');
     cr.emit('hosting', 'map', { state: 'live' });
     eq(r.line(), 'On the whole cluster', 'live: on the whole cluster');
-    /* the stack: the mask the app's lowest layer, so the map's anchor; every layer over the host's rect */
-    const rank = (o) => CLASSES.indexOf(o.klass || 'content') * 10000 + (o.z || 0);
+    /* the stack: every layer of the app's over the host's rect, the lowest the anchor the map is drawn under */
     const texts = cr.texts_();
-    ok(texts.every((l) => rank(l.o) > rank(m.o)), 'the mask below every text layer: the anchor the map is drawn under');
+    ok(texts.every((l) => CLASSES.indexOf(l.o.klass) >= 0), 'every layer of a known class');
     ok(texts.every((l) => l.o.target === 'panel' && l.o.klass === 'overlay' && l.o.x >= h.x && l.o.y >= h.y &&
         l.o.x + l.o.w <= h.x + h.w && l.o.y + l.o.h <= h.y + h.h), 'the readouts inside the host\'s rect, over the map');
     eq(texts.map((l) => l.text).sort(), ['53', '53', 'km/h', 'km/h'], 'the speed as the stock speedometer reads it, and km/h');
@@ -271,14 +264,14 @@ async function main() {
     r.files[STATUS] = wazeStatus('idle', { bmw_route: 1 });
     r.tick();
     eq([r.view.status().shown, cr.hosts.has('map'), cr.shownCount()], [false, false, 0], 'BMW\'s route guides: unhosted, every layer hidden');
-    eq(cr.sent.slice(-2), ['host', 'unhost'], 'the host ended');
+    eq(cr.sent.slice(-5), ['unhost', 'hide', 'hide', 'hide', 'hide'], 'the host ended first, then its anchor hidden');
     eq(r.line(), 'Hidden while BMW navigation guides', 'the line: why');
     eq(r.mapSize.calls, ['hold'], 'the map size kept');
     await r.flush();
     r.files[STATUS] = wazeStatus('showing');
     r.tick();
     await r.flush();
-    eq([r.view.status().shown, cr.hosts.has('map'), cr.shownCount()], [true, true, 5], 'its route done, the map back: on the whole cluster again');
+    eq([r.view.status().shown, cr.hosts.has('map'), cr.shownCount()], [true, true, 4], 'its route done, the map back: on the whole cluster again');
 
     /* ---- the phone's map not shown: after MAP_LOST_MS, not back before MAP_BACK_MS ---- */
     /* time passes with a fresh speed all along */
@@ -313,19 +306,25 @@ async function main() {
     r.speed.fail = false;
     r.send(80);
     await r.flush();
-    eq([r.view.status().shown, cr.hosts.has('map'), cr.shownCount()], [true, true, 5], 'the speed back: shown again');
-    eq([cr.texts_().length, cr.effects().length], [4, 1], 'the same layers, none made again');
+    eq([r.view.status().shown, cr.hosts.has('map'), cr.shownCount()], [true, true, 4], 'the speed back: shown again');
+    eq([cr.texts_().length, cr.effects().length], [4, 0], 'the same layers, none made again');
     eq(r.mapSize.calls, ['hold'], 'the map size kept through every hide');
 
-    /* ---- the mask not drawn, or refused ---- */
-    cr.emit('layer', maskRef, 'suspended', 'below an exclusive layer');
-    eq([cr.hosts.has('map'), cr.shownCount(), r.line()], [false, 5, 'Waiting: suspended: below an exclusive layer'],
-        'the mask not drawn (suspended): the host ended at once, the layers kept');
-    cr.emit('layer', maskRef, 'shown', '');
-    eq(cr.hosts.has('map'), true, 'drawn again: hosted again');
-    cr.emit('refused', 'layer', maskRef, 'the renderer refused the shader');
-    eq([r.view.status().shown, cr.hosts.has('map'), r.code(), r.line()], [false, false, 'mask', 'Update Cluster renderer'],
-        'the mask refused: BMW\'s window');
+    /* ---- the masked host refused (a renderer that cannot draw the mask) ---- */
+    const hosts = cr.sent.filter((s) => s === 'host').length;
+    cr.emit('refused', 'layer', 7, 'something else');
+    ok(r.view.status().shown && r.view.status().hosted, 'another refusal: nothing to do with the host');
+    cr.hosts.delete('map');   /* the service ended it, the client forgot it */
+    cr.emit('refused', 'host', 0, 'mask_mode: the renderer cannot draw the mask');
+    eq([r.view.status().shown, r.view.status().hosted, cr.shownCount(), r.code(), r.line()],
+        [false, false, 0, 'mask', 'Update Cluster renderer'], 'the masked host refused: BMW\'s window, the line says so');
+    r.send(50);
+    r.tick();
+    eq(cr.sent.filter((s) => s === 'host').length, hosts, 'not hosted again on the same connection');
+    ok(r.logs.some((l) => /refused host: mask_mode: the renderer cannot draw the mask/.test(l)), 'logged');
+    cr.hello({});
+    r.send(50);
+    eq([r.view.status().shown, cr.hosts.has('map')], [true, true], 'a hello again (another service): hosted again');
 
     /* ---- the connection lost ---- */
     r = rig();
@@ -334,10 +333,16 @@ async function main() {
     cr.lost();
     eq([r.view.status().shown, cr.hosts.has('map'), cr.shownCount(), r.code()], [false, false, 0, 'render'],
         'disconnected: hidden and unhosted, so a reconnect brings back only what is wanted');
-    cr.hello({});
+    cr.hello({ hostMask: false });
     r.send(50);
     await r.flush();
-    eq([r.view.status().hosted, cr.effects().length], [true, 1], 'connected again: shown, the mask drawn, hosted');
+    eq([r.view.status().hosted, cr.hosts.size, r.code()], [false, 0, 'old'],
+        'connected again to a service without host_mask (rolled back): not hosted, nothing replayed');
+    cr.hello({ hostMask: true });
+    r.send(50);
+    await r.flush();
+    eq([r.view.status().hosted, cr.hosts.get('map').mask_mode, cr.effects().length], [true, 1, 0],
+        'and to one with it: shown, hosted with the mask');
 
     /* ---- the setting off and on ---- */
     r.view.setSetting(false);

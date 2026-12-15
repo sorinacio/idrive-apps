@@ -34,7 +34,7 @@ The line under the box:
 | Off | the box unticked |
 | Cluster map: Off | the map is off on the cluster in Maps on cluster |
 | Waiting for Cluster renderer | cluster-render is not running or not connected yet |
-| Update Cluster renderer | cluster-render cannot host the map from layers, draw text or take a blend of its own (needs 0.9.7), or refused the mask |
+| Update Cluster renderer | cluster-render cannot host the map from layers with its mask along the dials or draw text (needs the fork's 0.9.70, below), or refused the masked host |
 | Hidden while BMW navigation guides | BMW's own route guides, so Maps on cluster has taken the map away |
 | Waiting for the phone | waze-on-cluster shows no phone map (no stream, a blank or frozen picture, not running) |
 | No speed from the car | no speed from Vehicle2 for 2 s |
@@ -43,9 +43,12 @@ The line under the box:
 
 ## Needs
 
-- **cluster-render 0.9.7**: hosting from layers (`host_layers`), text
-  layers (`text`) and the render state of an effect layer
-  (`render_state`).
+- **cluster-render 0.9.70**, the fork's test build (Robert's 0.9.7 with a
+  host's mask): hosting from layers (`host_layers`), the mask that fades
+  the hosted map out along the dials (`host_mask`) and text layers
+  (`text`). On a cluster-render without `host_mask` (Robert's 0.9.7) the
+  map is not put on the panel at all: it would be drawn unmasked over
+  BMW's gauges.
 - **waze-on-cluster 0.16.7** with Maps on cluster, the map on the cluster.
   The map size at runtime (below) needs a waze-on-cluster with the
   `map-size` command; without it the app goes on without it.
@@ -62,37 +65,32 @@ the box is ticked and Maps on cluster has the map on the cluster
 **The host.** Its layers on the `panel` target host the `map` target
 (cluster-render's PROTOCOL.md, "Hosting from layers"): `host('panel',
 { target: 'map', x: 144, y: 76, w: 1632, h: 540, src_x: 0, src_y: 50,
-src_w: 1088, src_h: 360 })`, the map's rows 50 to 410 at 1.5 times over the
-panel's middle, the rect Hyperionism's Cockpit+ fitted to the KOMBI4's
-dials. waze-on-cluster then draws the map there, just under the app's
-lowest layer on the panel, instead of in BMW's window.
+src_w: 1088, src_h: 360, mask_mode: 1, mask_feather: 52 })`, the map's rows
+50 to 410 at 1.5 times over the panel's middle, the rect Hyperionism's
+Cockpit+ fitted to the KOMBI4's dials. waze-on-cluster then draws the map
+there, just under the app's text layers on the panel (the host's anchor),
+instead of in BMW's window. The host goes once the text layers are shown
+and ends before they hide.
 
-**The mask** (`src/mask.js`). The app's lowest layer is an effect layer over
-the whole panel (class `content`, under the readouts' `overlay`), so the map
-is drawn just under it. Its fragment shader works out, for each panel pixel
-(`v_uv` times 1920x720), the alpha `a` of a curve that follows the KOMBI4's
-dial bezels, the top of the panel and the bottom strip: 1 where the map is
-whole, falling to 0 over 52 px towards the dials. It is drawn with a blend
-that multiplies what is already drawn there by it, colour and alpha alike:
-`blend_src: 'zero', blend_dst: 'src_alpha', blend_src_alpha: 'zero',
-blend_dst_alpha: 'src_alpha'` (PROTOCOL.md, "Render state"). The map's
-colour and alpha fade out along the dials, and where `a` is 0 the panel is
-left transparent. No texture, one curve a pixel, 0 at once outside the
-host's rect. The curve is the one Cockpit+ fitted on the car
-(github.com/Hyperionism/idrive7-cockpit-plus, `native/fullview-patch.js`,
-GPL-3.0) without its brightness term, as the fork's cluster-render had it in
-its masked host (`mask_alpha()`); `maskAlpha()` is the same curve in
-JavaScript, for the tests and the safe area.
+**The mask** (`mask_mode` 1, PROTOCOL.md "Hosting another target"; the
+curve in `src/mask.js`). cluster-render draws the hosted map with an alpha
+that follows the KOMBI4's dial bezels, the top of the panel and the bottom
+strip: 1 where the map is whole, falling to 0 over 52 px (`mask_feather`)
+towards the dials, where BMW's dial rings and bottom strip show. The KOMBI
+draws BMW's gauges and then the panel into the same picture, so the map
+itself has to be drawn transparent there: a layer drawn over an opaque map
+(the effect layer with a multiplying blend of 0.1.0) only darkens what is
+under it and blacked the gauges out. The curve is the one Cockpit+ fitted
+on the car (github.com/Hyperionism/idrive7-cockpit-plus,
+`native/fullview-patch.js`, GPL-3.0) without its brightness term;
+`maskAlpha()` is the same curve in JavaScript, for the safe area, and the
+tests run cluster-render's own GLSL to check the two agree.
 
-This relies on the KOMBI compositing the panel by its alpha, so BMW's gauges,
-drawn under the panel, show through where the panel is transparent. The
-fork's masked host did the same (the map's own alpha faded out over a
-transparent panel) and it worked on a G05.
-
-The map is hosted only once cluster-render says the mask is drawn (its
-layer `shown`), and the host ended as soon as it is not (waiting, suspended
-under another app's exclusive layer, refused), so the map is never on the
-panel without it.
+The host always carries the mask and goes only to a cluster-render whose
+hello has `host_mask` (the client library leaves the mask out for any
+other, and the app does not host there at all); one that cannot compile
+the masked shaders refuses the host, and the app then puts the map back.
+So the map is never on the panel unmasked.
 
 **The readouts.** The speed (Vehicle2 `statusCarSpeed2`, as the stock
 speedometer reads it: +2.5 % and 1.5 km/h) over the left dial's middle, and
@@ -110,8 +108,8 @@ every layer is hidden and the host ended, so the map goes back to BMW's
 1088x480 window and the stock speed shows, and the line says why:
 
 - the box ticked; Maps on cluster has the map on the cluster;
-- cluster-render connected, its hello with `host_layers`, `text` and
-  `render_state`, and the mask not refused;
+- cluster-render connected, its hello with `host_layers`, `host_mask` and
+  `text`, and the masked host not refused (until its next hello);
 - waze-on-cluster shows the phone's map: its status (`state`) `showing`, or
   `starting` (the stream live, its layer waiting for its slot), and not
   `bmw_route` (BMW's own route, which takes the map away: hidden at once).
@@ -174,8 +172,8 @@ The tests drive `fullview.js` with a fake cluster-render, Vehicle2, files and
 map-size hold (`test_fullview.js`), the on-board computer's pages and the BC
 button (`test_bc_widget.js`), the map-size request with fake connections and
 through a real socket with patchd's own request handling
-(`test_map_size.js`), the mask, its shader and the safe area (`test_mask.js`;
-with `glslangValidator` on the machine the shader is compiled too), the app
+(`test_map_size.js`), the mask's curve against cluster-render's own and the
+safe area (`test_mask.js`), the app
 itself against a fake SDK, a fake patchd and its page (`test_page.js`), the
 languages (`test_i18n.js`) and the package (`test_package.js`).
 

@@ -1,27 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 'use strict';
 /**
- * Checks src/mask.js: the effect layer that fades the map out along the
- * KOMBI4 dials, its shader and the same curve in JavaScript, and the safe
- * area the app asks patchd for.
+ * Checks src/mask.js: the curve along the KOMBI4 dials that cluster-render
+ * fades the hosted map out by (the host's mask_mode 1), in JavaScript, and
+ * the safe area the app asks patchd for.
  *
  *   node tools/test_mask.js
  *
- * Covers: the layer (the whole panel, class content, hidden, the blend that
- * multiplies colour and alpha by the shader's alpha); the shader (GLSL ES
- * 1.00, the panel pixel from v_uv, no texture, colour 0, its constants the
- * JavaScript curve's, and with glslangValidator where this machine has it,
- * a fragment shader that compiles); the curve (whole between the dials, 0
- * at the dials' rings, the corners and outside the host's rect, falling
- * outward on every row, the old cluster-render mask's numbers at sample
- * points); the safe area (inside the shown part of the map and its whole
- * part, clear of the readouts, even, inside patchd's limits; the fixed
- * request for HOST and KEEP_OUT).
+ * Covers: no effect layer of the app's (cluster-render masks the map as it
+ * draws it); the curve the same as cluster-render's own mask_alpha() (its
+ * GLSL in native/cluster-render/src/video_layer.cpp, run as JavaScript) all
+ * over the host's rect at the host's feather; the curve (whole between the
+ * dials, 0 at the dials' rings, the corners and outside the host's rect,
+ * falling outward on every row); the safe area (inside the shown part of
+ * the map and its whole part, clear of the readouts, even, inside patchd's
+ * limits; the fixed request for HOST and KEEP_OUT).
  */
 const assert = require('assert');
-const cp = require('child_process');
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 
 const SRC = path.join(__dirname, '..', 'src');
@@ -32,40 +28,34 @@ let checks = 0;
 const ok = (cond, msg) => { checks++; assert(cond, msg); };
 const eq = (got, want, msg) => { checks++; assert.deepStrictEqual(got, want, msg); };
 
-/* ---- the layer ---- */
-const M = mask.MASK;
-eq([M.target, M.x, M.y, M.w, M.h], ['panel', 0, 0, 1920, 720], 'the mask covers the whole panel');
-eq([M.klass, M.visible], ['content', false], 'class content (under the readouts\' overlay), hidden until shown');
-eq([M.blend_src, M.blend_dst, M.blend_src_alpha, M.blend_dst_alpha], ['zero', 'src_alpha', 'zero', 'src_alpha'],
-    'what is under it times the shader\'s alpha, colour and alpha');
-ok(M.blend === undefined && M.color_mask === undefined, 'no preset or channel mask of its own');
+/* ---- no layer of the app's: cluster-render masks the map ---- */
+ok(mask.MASK === undefined && mask.MASK_FS === undefined, 'no effect layer: one drawn over the map would black out BMW\'s gauges');
+eq([fv.HOST.mask_mode, fv.HOST.mask_feather, mask.FEATHER], [1, 52, 52], 'the host asks cluster-render for the mask, feather 52');
 
-/* ---- the shader ---- */
-const fs1 = mask.MASK_FS;
-ok(/^#version 100\n/.test(fs1), 'GLSL ES 1.00, as the service\'s vertex shader');
-ok(/varying vec2 v_uv;/.test(fs1) && /v_uv \* vec2\(1920\.0, 720\.0\)/.test(fs1), 'the panel pixel from v_uv over the whole panel');
-ok(!/sampler|texture2D/.test(fs1), 'no texture');
-ok(/gl_FragColor = vec4\(0\.0, 0\.0, 0\.0, mask_alpha\(/.test(fs1), 'colour 0, alpha the curve');
-ok(Buffer.byteLength(fs1) < 65536, 'within the service\'s shader size');
-ok(/GL_FRAGMENT_PRECISION_HIGH/.test(fs1), 'highp where the GPU has it');
-/* the same numbers in both: every literal of the GLSL curve is the JavaScript's, and back */
-const nums = (s) => (s.match(/(?<![\w.])\d+\.\d+|(?<![\w.])\d+(?![\w.])/g) || []).map(Number).filter((n) => n !== 0 && n !== 1).sort((a, b) => a - b);
-const glslCurve = fs1.slice(fs1.indexOf('float mask_alpha'), fs1.indexOf('void main'));
-const jsCurve = mask.maskAlpha.toString();
-eq(Array.from(new Set(nums(glslCurve))), Array.from(new Set(nums(jsCurve))), 'the shader\'s curve and maskAlpha() hold the same numbers');
-ok(/float f = 52\.0;/.test(fs1) && mask.FEATHER === 52, 'feather 52, as the old host\'s default');
-/* compiled where this machine has glslangValidator */
-const validator = cp.spawnSync('glslangValidator', ['--version'], { encoding: 'utf8' });
-if (!validator.error && validator.status === 0) {
-    const f = path.join(os.tmpdir(), `fv-mask-${process.pid}.frag`);
-    fs.writeFileSync(f, fs1);
-    const r = cp.spawnSync('glslangValidator', [f], { encoding: 'utf8' });
-    fs.unlinkSync(f);
-    ok(r.status === 0, `glslangValidator: the mask compiles as a GLSL ES 1.00 fragment shader\n${r.stdout}${r.stderr}`);
-    console.log('(glslangValidator: the shader compiles)');
-} else {
-    console.log('(no glslangValidator on this machine: the shader not compiled)');
-}
+/* ---- the curve is cluster-render's: its GLSL run as JavaScript ---- */
+const vl = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'native', 'cluster-render', 'src', 'video_layer.cpp'), 'utf8');
+const glsl = /kMaskAlpha = R"\(([\s\S]*?)\)";/.exec(vl);
+ok(glsl, 'cluster-render\'s mask_alpha() found');
+const asJs = glsl[1]
+    .replace(/^uniform [^;]*;\n/gm, '')
+    .replace(/^float (\w+)\(([^)]*)\) \{/gm, (m, name, args) => `function ${name}(${args.replace(/\bfloat /g, '')}) {`)
+    .replace(/\bfloat (\w+)/g, 'let $1');
+/* GLSL's built-ins as JavaScript */
+const service = new Function('clamp', 'mix', 'smoothstep', 'abs', 'u_mask', 'u_mask_sz', 'v_uv',
+    `${asJs}\nreturn mask_alpha();`).bind(null,
+    (v, lo, hi) => Math.min(hi, Math.max(lo, v)), (a, b, t) => a * (1 - t) + b * t,
+    (e0, e1, x) => { const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t); }, Math.abs);
+const H0 = fv.HOST;
+/* panel pixel (x, y) of the host's rect as the hosted map's quad there draws it */
+const drawn = (x, y) => service({ x: H0.mask_mode, y: H0.mask_feather, z: H0.x, w: H0.y }, { x: H0.w, y: H0.h },
+    { x: (x - H0.x) / H0.w, y: (y - H0.y) / H0.h });
+let worst = 0, sampled = 0;
+for (let y = H0.y + 0.5; y < H0.y + H0.h; y += 3)
+    for (let x = H0.x + 0.5; x < H0.x + H0.w; x += 3) {
+        worst = Math.max(worst, Math.abs(drawn(x, y) - mask.maskAlpha(x, y)));
+        sampled++;
+    }
+ok(sampled > 90000 && worst < 1e-9, `maskAlpha() is cluster-render's mask_alpha() all over the host's rect (${sampled} pixels, off by ${worst} at most)`);
 
 /* ---- the curve ---- */
 const a = mask.maskAlpha;

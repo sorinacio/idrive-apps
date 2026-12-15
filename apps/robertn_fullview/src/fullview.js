@@ -8,28 +8,32 @@
  * window (cluster-render's map target, 1088x480). While this app's setting
  * is on, this app's layers on cluster-render's panel host that map
  * (PROTOCOL.md "Hosting from layers"): the render draws it at HOST over the
- * panel, BMW's own gauges under it. The app's lowest layer there is MASK
- * (mask.js), an effect over the whole panel that the map is drawn just
- * under and that multiplies it by a curve along the KOMBI4 dials, so the
- * dial rings and the bottom strip show through. The map covers the dials'
- * middle, where the stock speed is, so this draws the speed there itself,
- * in the head unit's BMW font (ttf_glyphs.js), from Vehicle2's
- * statusCarSpeed2, and with a BcWidget (bc_widget.js) the on-board
- * computer's pages on the right, where the KOMBI takes BMW's own widget
- * away while the map is on the whole cluster, turned with the BC button.
+ * panel, just under the app's text layers there (the host's anchor), and
+ * fades it out along the KOMBI4 dials as it draws it (the host's mask_mode
+ * 1 and mask_feather, mask.js FEATHER), so BMW's dial rings and bottom strip
+ * stay on the cluster. The KOMBI draws BMW's gauges and then the panel into
+ * one picture: only a map drawn transparent there leaves them, a layer drawn
+ * over the map cannot bring them back. The map covers the dials' middle,
+ * where the stock speed is, so this draws the speed there itself, in the
+ * head unit's BMW font (ttf_glyphs.js), from Vehicle2's statusCarSpeed2,
+ * and with a BcWidget (bc_widget.js) the on-board computer's pages on the
+ * right, where the KOMBI takes BMW's own widget away while the map is on
+ * the whole cluster, turned with the BC button.
  *
  * On the whole cluster only while: the setting is on (the app's own, kept
  * in its data folder; on until turned off); Maps on cluster has the map on
  * the cluster (cluster not 0 in waze-on-cluster's map settings, STATE_FILE);
- * cluster-render is connected with host_layers, text and render_state;
- * waze-on-cluster shows the phone's map (its status, WAZE_STATUS: state
- * showing or starting, and not BMW's own route guiding); a speed was read in
- * the last STALE_MS; and the BMW font can be read. Else every layer is
- * hidden and the host ended: the render puts the map back in BMW's window
- * and the stock speed shows again, and the page says why (WHY). The app
- * stopping or crashing does the same (cluster-render ends a gone client's
- * hosts). The host is sent only once the mask is drawn (its layer shown),
- * and ended when it is not, so the map is never on the panel unmasked.
+ * cluster-render is connected with host_layers, host_mask and text, and has
+ * not refused the host; waze-on-cluster shows the phone's map (its status,
+ * WAZE_STATUS: state showing or starting, and not BMW's own route guiding);
+ * a speed was read in the last STALE_MS; and the BMW font can be read. Else
+ * every layer is hidden and the host ended: the render puts the map back in
+ * BMW's window and the stock speed shows again, and the page says why
+ * (WHY). The app stopping or crashing does the same (cluster-render ends a
+ * gone client's hosts). The host goes once the layers are shown and ends
+ * before they hide, always with its mask, and only to a service whose hello
+ * has host_mask (one that cannot draw the mask refuses it), so the map is
+ * never on the panel unmasked.
  *
  * While the setting is on, the app also holds a map size on patchd
  * (map_size_hold.js): BMW's 1088x480, with the safe area the part of the map
@@ -38,7 +42,7 @@
  * the phone's session.
  *
  * Ported from the fork's Maps on cluster (feat/map-whole-cluster, 8255bb1),
- * where cluster-render masked the host itself.
+ * with the same masked host (cluster-render 0.9.70 of the fork).
  *
  * Node 8.
  */
@@ -55,9 +59,11 @@ const { DATA_DIR, writeKept } = require('./data_dir.js');
 const APP = 'robertn_fullview';
 /* The map's part on the panel: the 1088x480 map's rows 50 to 410, at 1.5
  * times, over the panel's middle (the rect Cockpit+ fitted to the KOMBI4's
- * dials). MASK fades it out along the dials, the top and the bottom strip. */
+ * dials), faded out by cluster-render along the dials, the top and the
+ * bottom strip (mask_mode 1, the curve mask.js maskAlpha() follows). */
 const MAP = { w: 1088, h: 480 };
-const HOST = { target: 'map', x: 144, y: 76, w: 1632, h: 540, src_x: 0, src_y: 50, src_w: 1088, src_h: 360 };
+const HOST = { target: 'map', x: 144, y: 76, w: 1632, h: 540, src_x: 0, src_y: 50, src_w: 1088, src_h: 360,
+    mask_mode: 1, mask_feather: mask.FEATHER };
 /* The speed over the left dial's middle, where the stock one is, and its unit
  * under it: panel pixels. */
 const SPEED = { x: 300, y: 300, w: 300, h: 108 };
@@ -112,8 +118,8 @@ const WHY = {
     off: 'off',
     cluster: 'the map is off on the cluster in Maps on cluster',
     render: 'cluster-render not connected',
-    old: 'this cluster-render cannot host the map with text and a blend of its own',
-    mask: 'cluster-render did not draw the mask',
+    old: 'this cluster-render cannot host the map with a mask and text',
+    mask: 'cluster-render refused the map\'s masked host',
     route: 'BMW\'s own route guides',
     map: 'the phone\'s map is not shown',
     speed: 'no speed',
@@ -257,12 +263,10 @@ class FullView extends EventEmitter {
         this.kmh = null;          /* the last speed read; null: none */
         this.speedAt = -Infinity; /* when it was read */
         this.cr = null;
-        this.maskRef = 0;         /* the mask's effect layer once made */
-        this.maskState = '';      /* its state as cluster-render tells it ('' : not told) */
-        this.maskReason = '';
+        this.hostRefused = '';    /* why cluster-render refused the map's host since its hello; '': it did not */
         this.layers = null;       /* { speed, speedShadow, unit, unitShadow } once made */
         this.shown = false;       /* the layers shown */
-        this.hosted = false;      /* and the map hosted (once the mask is drawn) */
+        this.hosted = false;      /* and the map hosted (once they are) */
         this.why = 'off';         /* why not shown, for the log */
         this.code = 'off';        /* the same, as WHY's key; '' while shown */
         this.hosting = null;      /* the map's host as cluster-render tells it ({ state, reason }); null: not told */
@@ -414,20 +418,14 @@ class FullView extends EventEmitter {
         if (this.cr) return;
         const cr = new this.ClusterRender(APP);
         this.cr = cr;
-        /* the client makes its layers again after a reconnect, as last set */
-        cr.on('ready', () => this._update());
-        cr.on('disconnected', () => {
-            this.maskState = '';
-            this.maskReason = '';
+        /* the client makes its layers again after a reconnect, as last set;
+         * a service's hello forgets a refusal of the one before */
+        cr.on('ready', () => {
+            if (this.cr !== cr) return;
+            this.hostRefused = '';
             this._update();
         });
-        cr.on('layer', (ref, state, reason) => {
-            if (!ref || ref !== this.maskRef || this.cr !== cr) return;
-            if (state !== this.maskState) this.log.info(`full view: the mask ${state}${reason ? ': ' + reason : ''}`);
-            this.maskState = state;
-            this.maskReason = reason || '';
-            this._update();
-        });
+        cr.on('disconnected', () => this._update());
         cr.on('hosting', (target, ev) => {
             /* only of the host this app holds (a late one of a host ended is not) */
             if (target !== 'map' || this.cr !== cr || !this.hosted) return;
@@ -437,9 +435,13 @@ class FullView extends EventEmitter {
         });
         cr.on('refused', (op, ref, why) => {
             this.log.warn(`full view: cluster-render refused ${op}: ${why}`);
-            if (ref && ref === this.maskRef && this.cr === cr) {
-                this.maskState = 'error';
-                this.maskReason = why || '';
+            /* the map's host refused (its mask, on a renderer that cannot
+             * draw it): the service ended it and the client forgot it; not
+             * sent again until the next hello */
+            if (op === 'host' && this.cr === cr && this.hosted) {
+                this.hosted = false;
+                this.hosting = null;
+                this.hostRefused = why || 'refused';
                 this._update();
             }
         });
@@ -451,21 +453,12 @@ class FullView extends EventEmitter {
         if (this.hosted) this.cr.unhost('map');
         this.cr.close();
         this.cr = null;
-        this.maskRef = 0;
-        this.maskState = '';
-        this.maskReason = '';
+        this.hostRefused = '';
         this.layers = null;
         this.wl = null;
         this.shown = false;
         this.hosted = false;
         this.hosting = null;
-    }
-
-    /* The mask, made once a connected service can draw it: hidden until
-     * shown. */
-    _makeMask() {
-        if (!this.maskRef) this.maskRef = this.cr.effect(mask.MASK);
-        return !!this.maskRef;
     }
 
     /* The layers, made once a connected service can draw them: the shadow
@@ -606,16 +599,16 @@ class FullView extends EventEmitter {
 
     /* The app's layers, every one, shown or hidden. */
     _showLayers(cr, show) {
-        if (this.maskRef) cr.set(this.maskRef, { visible: show });
         if (this.layers)
             Object.keys(this.layers).forEach((k) => { if (this.layers[k].ref) cr.set(this.layers[k].ref, { visible: show }); });
         if (this.wl)
             Object.keys(this.wl.texts).forEach((k) => { if (this.wl.texts[k].ref) cr.set(this.wl.texts[k].ref, { visible: show }); });
     }
 
-    /* Shown when wanted, connected to a service that draws it, with the
-     * phone's map, a fresh speed and the BMW font; the map hosted once the
-     * mask is drawn. Else the host ended and the layers hidden. */
+    /* Shown when wanted, connected to a service that draws it (a masked
+     * host and text), with the phone's map, a fresh speed and the BMW font;
+     * the map hosted while shown. Else the host ended and the layers
+     * hidden. */
     _update() {
         const cr = this.cr;
         const now = this.now();
@@ -623,8 +616,8 @@ class FullView extends EventEmitter {
         if (!this.on_) code = 'off';
         else if (!this.clusterOn) code = 'cluster';
         else if (!cr || !cr.ready) code = 'render';
-        else if (!cr.hostLayers || !cr.texts || !cr.renderState) code = 'old';
-        else if (this.maskState === 'error' || !this._makeMask()) code = 'mask';
+        else if (!cr.hostLayers || !cr.hostMask || !cr.texts) code = 'old';
+        else if (this.hostRefused) code = 'mask';
         else if (this.waze && this.waze.bmw_route) code = 'route';
         else if (!this._mapOk(now)) code = 'map';
         else if (this.kmh === null || now - this.speedAt > STALE_MS) code = 'speed';
@@ -639,10 +632,11 @@ class FullView extends EventEmitter {
         }
         /* The client keeps what is set (and sends it once connected): hidden
          * and unhosted also while it is not connected, so a reconnect brings
-         * back only what is still wanted. The host goes first, and comes
-         * last: only over the mask drawn. */
-        const host = show && this.maskState === 'shown';
-        if (!host && this.hosted) {
+         * back only what is still wanted (and never a host without its mask
+         * to a service that would draw it unmasked). The host goes first,
+         * and comes last, once the layers it is drawn under (its anchor) are
+         * shown. */
+        if (!show && this.hosted) {
             if (cr) cr.unhost('map');
             this.hosted = false;
             this.hosting = null;
@@ -653,15 +647,12 @@ class FullView extends EventEmitter {
             if (!show && code === 'map') this.mapBackAt = now + MAP_BACK_MS;
             this.log.info(`full view: ${show ? 'the map on the whole cluster' : 'the map in BMW\'s window (' + why + ')'}`);
         }
-        if (host && !this.hosted) {
+        if (show && !this.hosted) {
             cr.host('panel', HOST);
             this.hosted = true;
             this.hosting = null;   /* a new host is told again from the start */
         }
-        /* shown, the mask not drawn yet: waiting, in cluster-render's words */
-        const maskWait = show && !host ? `${this.maskState || 'waiting'}${this.maskReason ? ': ' + this.maskReason : ''}` : '';
-        if (maskWait) this.hosting = { state: 'waiting', reason: maskWait };
-        const key = why + (code === 'font' ? ': ' + this.fontError : '') + '|' + maskWait;
+        const key = why + (code === 'font' ? ': ' + this.fontError : '') + (code === 'mask' ? ': ' + this.hostRefused : '');
         const changed = key !== this.whyKey;
         this.whyKey = key;
         this.why = why;

@@ -95,7 +95,8 @@ ok(used.every((f) => bcSrc.indexOf(`'${f}'`) >= 0), 'every field bc_widget.js re
 
 /* the catalog */
 const release = json('release.json');
-eq(release, { build: 'node tools/build.js', requires: { 'cluster-render': '0.9.7', 'waze-on-cluster': '0.16.7', fullview: '0.1.0' },
-    uninstallable: true, mguHmi: ['ID7'] }, 'requires cluster-render 0.9.7, waze-on-cluster 0.16.7 and the fullview tool 0.1.0');
+eq(release, { build: 'node tools/build.js', requires: { 'cluster-render': '0.9.70', 'waze-on-cluster': '0.16.7', fullview: '0.1.0' },
+    uninstallable: true, mguHmi: ['ID7'] },
+    'requires cluster-render 0.9.70 (the fork\'s, with host_mask), waze-on-cluster 0.16.7 and the fullview tool 0.1.0');
 
 console.log(`test_package: ${checks} checks passed`);

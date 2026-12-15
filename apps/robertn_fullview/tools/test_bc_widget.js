@@ -231,7 +231,7 @@ async function main() {
         host(into, o) { this.hosts.set(o.target, o); return true; }
         unhost(t) { this.hosts.delete(t); }
         drop(ref) { this.layers.delete(ref); }
-        hello() { this.hostLayers = this.renderState = this.texts = true; this.ready = true; this.emit('ready'); }
+        hello() { this.hostLayers = this.hostMask = this.texts = true; this.ready = true; this.emit('ready'); }
     }
     class FakeMapSize extends EventEmitter {
         constructor() { super(); this.calls = []; }
@@ -275,7 +275,7 @@ async function main() {
     ok(view.status().shown && view.status().hosted, 'the full view shown, the map hosted');
     eq(texts().length, 4 + 14, 'the speed\'s 4 lines and the widget\'s 7, each with its shadow');
     eq(texts().filter((l) => l.visible).length, 18, 'all shown');
-    ok(texts().every((l) => l.o.klass === 'overlay'), 'every line over the mask (class overlay)');
+    ok(texts().every((l) => l.o.klass === 'overlay'), 'every line over the map (class overlay)');
     r.s.send('statusRangeTankStatus', { range: 521 });
     const W = fv.WIDGET;
     eq([at(W.x, W.title).text, at(W.x, W.label).text, at(W.x, W.value).text], ['Average consumption', 'Fuel', '--'],

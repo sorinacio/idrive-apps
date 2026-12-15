@@ -208,6 +208,7 @@ class ClusterRender extends EventEmitter {
         this.quarantine = '';   /* why the service keeps this app off the display (quarantine); '': it does not */
         this.hostLayers = false;
         this.hostHide = false;
+        this.hostMask = false;
         this.layerHosts = new Map();   /* hosts from this app's layers: hosted target -> { into, msg } */
         this.cutouts = new Map();   /* this app's cut-outs: target and id -> message */
     }
@@ -330,6 +331,7 @@ class ClusterRender extends EventEmitter {
             this.backend = ev.backend;
             this.targets = ev.targets;
             this.hostEdge = ev.host_edge === 1;   /* takes a host's edge_* */
+            this.hostMask = ev.host_mask === 1;   /* takes a host's mask_mode, mask_feather */
             this.preload = ev.preload === 1;      /* knows a layer's preload */
             this.othersFps = ev.others_fps === 1;   /* knows a layer's others_fps */
             this.renderState = ev.render_state === 1;   /* takes blend factors, depth_func, color_mask */
@@ -350,7 +352,7 @@ class ClusterRender extends EventEmitter {
             this.ready = true;
             this.backoff = 0;
             /* after the layers, which went at connect */
-            if (this.hostLayers) this.layerHosts.forEach((h) => this._send(h.msg));
+            if (this.hostLayers) this.layerHosts.forEach((h) => this._send(this._hostOut(h.msg)));
             if (this.cuts) this.cutouts.forEach((m) => this._send(m));
             if (this.canvases || this.texts) this._replay(true);
             this._pump();
@@ -708,7 +710,10 @@ class ClusterRender extends EventEmitter {
      * src_y, src_w, src_h (in the hosted target's pixels; sent, all four,
      * when src_w and src_h are set, else all of it), shown; edge_top,
      * edge_bottom, edge_fade, edge_dim, edge_blur (the edge drawn on the
-     * hosted picture; sent, all five, when edge_top or edge_bottom is set).
+     * hosted picture; sent, all five, when edge_top or edge_bottom is set);
+     * mask_mode 1 and mask_feather (the picture faded out along the
+     * cluster's dials, for a service whose hello has host_mask 1,
+     * this.hostMask: a host from layers sends them only to such a one).
      * Kept by target and sent again after a reconnect, until the service
      * refuses it or the scene is replaced; false, nothing sent, for a scene
      * without layers or a host of its own target.
@@ -738,8 +743,20 @@ class ClusterRender extends EventEmitter {
         const m = this._hostMsg({ op: 'host', into: into }, opts);
         this.layerHosts.set(opts.target, { into: into, msg: m });   /* into another target: the service moves it */
         /* to an older service nothing: it would refuse it (no such scene) */
-        if (this.ready && this.hostLayers) this._send(m);
+        if (this.ready && this.hostLayers) this._send(this._hostOut(m));
         return true;
+    }
+
+    /* A host from layers as it goes (only after a hello): its mask only to
+     * a service whose hello has host_mask 1. A scene's host goes as it is
+     * (sent again at connect, before the hello; an older service ignores
+     * the mask). */
+    _hostOut(m) {
+        if (this.hostMask || m.mask_mode === undefined) return m;
+        const out = Object.assign({}, m);
+        delete out.mask_mode;
+        delete out.mask_feather;
+        return out;
     }
 
     /* Sent also with nothing kept here (a refusal of an older host may have
@@ -786,6 +803,11 @@ class ClusterRender extends EventEmitter {
         }
         if (opts.edge_top || opts.edge_bottom)
             ['edge_top', 'edge_bottom', 'edge_fade', 'edge_dim', 'edge_blur'].forEach((k) => { m[k] = opts[k] || 0; });
+        /* the mask along the dials: an older service ignores it (send the host only once this.hostMask says it draws it) */
+        if (opts.mask_mode) {
+            m.mask_mode = opts.mask_mode;
+            if (opts.mask_feather) m.mask_feather = opts.mask_feather;
+        }
         return m;
     }
 
