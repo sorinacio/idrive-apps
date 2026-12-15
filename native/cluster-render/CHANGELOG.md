@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.9.70
+
+A test build of the fork sorinacio/idrive-apps: Robert's 0.9.7 with the
+host mask below added. It is not one of Robert's releases.
+
 A host can fade the hosted picture out along the KOMBI4 cluster's dials
 (`mask_mode` 1 and `mask_feather`, 28 to 160 px; the hello's `host_mask`):
 a map hosted on the panel then covers the middle of the cluster while BMW's
