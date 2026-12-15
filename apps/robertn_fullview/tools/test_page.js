@@ -12,7 +12,8 @@
  * uiDescription.json have them); started, the setting on by default: the
  * box ticked, the line waiting for Cluster renderer, the map size asked of
  * patchd (BMW's 1088x480 and the safe area, as the app); the box pressed:
- * off, kept, the line Off, the map size given back; the BC button held
+ * off, kept (the data folder made, it was not there), the line Off, the
+ * map size given back; the BC button held
  * (the turn-signal stalk's Light fields): on again, kept, asked again, with
  * the page closed too; the BC button clicked: the setting unchanged; the
  * display language: the page in German, English again.
@@ -50,12 +51,17 @@ const FILES = {
     [bc.STATE_FILE]: path.join(TMP, 'bc_widget.json'),
     [bc.STATE_FILE + '.tmp']: path.join(TMP, 'bc_widget.json.tmp'),
     [fv.STATE_FILE]: path.join(TMP, 'map.state.conf'),
-    [fv.WAZE_STATUS]: path.join(TMP, 'status.json')
+    [fv.WAZE_STATUS]: path.join(TMP, 'status.json'),
+    [path.dirname(fv.SETTING_FILE)]: path.join(TMP, 'data')
 };
+FILES[fv.SETTING_FILE] = path.join(TMP, 'data', 'fullview.json');
+FILES[fv.SETTING_FILE + '.tmp'] = path.join(TMP, 'data', 'fullview.json.tmp');
+FILES[bc.STATE_FILE] = path.join(TMP, 'data', 'bc_widget.json');
+FILES[bc.STATE_FILE + '.tmp'] = path.join(TMP, 'data', 'bc_widget.json.tmp');
 fs.writeFileSync(FILES[fv.STATE_FILE], 'cluster = 1\n');
 fs.writeFileSync(FILES[fv.WAZE_STATUS], '{"ev":"status","state":"showing","cluster":1}\n');
 const at = (p) => FILES[p] || p;
-['readFileSync', 'writeFileSync', 'existsSync'].forEach((fn) => {
+['readFileSync', 'writeFileSync', 'existsSync', 'mkdirSync'].forEach((fn) => {
     const real = fs[fn];
     fs[fn] = (p, ...rest) => real.call(fs, at(p), ...rest);
 });

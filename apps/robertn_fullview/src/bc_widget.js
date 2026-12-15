@@ -42,7 +42,7 @@ const fs = require('fs');
 const EventEmitter = require('events');
 const i18n = require('./i18n.js');
 const { t } = i18n;
-const { DATA_DIR } = require('./data_dir.js');
+const { DATA_DIR, writeKept } = require('./data_dir.js');
 
 const LIGHT = ['de.bmw.body.Light', '1'];
 const KOMBI = ['de.bmw.infotainment.KombiIF', '1'];
@@ -155,7 +155,7 @@ class BcWidget extends EventEmitter {
         this.clearInterval = opts.clearInterval || clearInterval;
         this.stateFile = opts.stateFile || STATE_FILE;
         this.readFile = opts.readFile || ((f) => fs.readFileSync(f, 'utf8'));
-        this.writeFile = opts.writeFile || ((f, s) => { fs.writeFileSync(f + '.tmp', s); fs.renameSync(f + '.tmp', f); });
+        this.writeFile = opts.writeFile || writeKept;
         this.index = 0;
         try {
             const i = PAGES.indexOf(JSON.parse(this.readFile(this.stateFile)).page);

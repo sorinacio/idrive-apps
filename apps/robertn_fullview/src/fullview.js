@@ -50,7 +50,7 @@ const i18n = require('./i18n.js');
 const { t } = i18n;
 const mask = require('./mask.js');
 const { MapSizeHold } = require('./map_size_hold.js');
-const { DATA_DIR } = require('./data_dir.js');
+const { DATA_DIR, writeKept } = require('./data_dir.js');
 
 const APP = 'robertn_fullview';
 /* The map's part on the panel: the 1088x480 map's rows 50 to 410, at 1.5
@@ -238,7 +238,7 @@ class FullView extends EventEmitter {
         this.stateFile = opts.stateFile || STATE_FILE;
         this.statusFile = opts.statusFile || WAZE_STATUS;
         this.readFile = opts.readFile || ((f) => fs.readFileSync(f, 'utf8'));
-        this.writeFile = opts.writeFile || ((f, s) => { fs.writeFileSync(f + '.tmp', s); fs.renameSync(f + '.tmp', f); });
+        this.writeFile = opts.writeFile || writeKept;
         this.now = opts.now || Date.now;
         this.setInterval = opts.setInterval || setInterval;
         this.clearInterval = opts.clearInterval || clearInterval;
