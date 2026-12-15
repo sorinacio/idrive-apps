@@ -1,0 +1,34 @@
+{
+  "hmiLanguages": [
+    "NIEDERLAENDISCH",
+    "FLAEMISCH"
+  ],
+  "rhmiTexts": [
+    "nl_NL",
+    "nl_BE"
+  ],
+  "words": {
+    "Map on whole cluster": "Kaart op het hele paneel",
+    "Map on the whole cluster": "Kaart op het hele paneel",
+    "Waiting for Cluster renderer": "Wachten op Cluster renderer",
+    "Update Cluster renderer": "Werk Cluster renderer bij",
+    "No speed from the car": "Geen snelheid van de auto",
+    "BMW font can't be read": "BMW-lettertype kan niet worden gelezen",
+    "On the whole cluster": "Op het hele paneel",
+    "Waiting: {0}": "Wachten: {0}",
+    "Average consumption": "Gemiddeld verbruik",
+    "Range": "Actieradius",
+    "Trip": "Rit",
+    "Fuel": "Brandstof",
+    "Electric": "Elektrisch",
+    "Total": "Totaal",
+    "Battery": "Accu",
+    "Distance": "Afstand",
+    "Driving time": "Rijtijd",
+    "Average speed": "Gemiddelde snelheid",
+    "Off": "Uit",
+    "Cluster map: {0}": "Kaart in paneel: {0}",
+    "Waiting for the phone": "Wachten op telefoon",
+    "Hidden while BMW navigation guides": "Verborgen tijdens BMW-routebegeleiding"
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "hmiLanguages": [
+    "KOREANISCH"
+  ],
+  "rhmiTexts": [
+    "ko_KR"
+  ],
+  "words": {
+    "Map on whole cluster": "계기판 전체에 지도",
+    "Map on the whole cluster": "계기판 전체에 지도",
+    "Waiting for Cluster renderer": "Cluster renderer 대기 중",
+    "Update Cluster renderer": "Cluster renderer를 업데이트하세요",
+    "No speed from the car": "차량 속도 없음",
+    "BMW font can't be read": "BMW 글꼴을 읽을 수 없습니다",
+    "On the whole cluster": "계기판 전체에 표시 중",
+    "Waiting: {0}": "대기 중: {0}",
+    "Average consumption": "평균 소비량",
+    "Range": "주행 가능 거리",
+    "Trip": "트립",
+    "Fuel": "연료",
+    "Electric": "전기",
+    "Total": "합계",
+    "Battery": "배터리",
+    "Distance": "거리",
+    "Driving time": "주행 시간",
+    "Average speed": "평균 속도",
+    "Off": "끔",
+    "Cluster map: {0}": "계기판 지도: {0}",
+    "Waiting for the phone": "휴대폰 대기 중",
+    "Hidden while BMW navigation guides": "BMW 내비게이션 안내 중 숨김"
+  }
+}

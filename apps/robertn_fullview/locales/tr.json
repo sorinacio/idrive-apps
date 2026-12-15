@@ -1,0 +1,32 @@
+{
+  "hmiLanguages": [
+    "TUERKISCH"
+  ],
+  "rhmiTexts": [
+    "tr_TR"
+  ],
+  "words": {
+    "Map on whole cluster": "Tüm göstergede harita",
+    "Map on the whole cluster": "Tüm göstergede harita",
+    "Waiting for Cluster renderer": "Cluster renderer bekleniyor",
+    "Update Cluster renderer": "Cluster renderer'ı güncelleyin",
+    "No speed from the car": "Araçtan hız bilgisi yok",
+    "BMW font can't be read": "BMW yazı tipi okunamıyor",
+    "On the whole cluster": "Tüm göstergede",
+    "Waiting: {0}": "Bekleniyor: {0}",
+    "Average consumption": "Ortalama tüketim",
+    "Range": "Menzil",
+    "Trip": "Yolculuk",
+    "Fuel": "Yakıt",
+    "Electric": "Elektrik",
+    "Total": "Toplam",
+    "Battery": "Batarya",
+    "Distance": "Mesafe",
+    "Driving time": "Sürüş süresi",
+    "Average speed": "Ortalama hız",
+    "Off": "Kapalı",
+    "Cluster map: {0}": "Gösterge haritası: {0}",
+    "Waiting for the phone": "Telefon bekleniyor",
+    "Hidden while BMW navigation guides": "BMW navigasyonu yol gösterirken gizli"
+  }
+}
