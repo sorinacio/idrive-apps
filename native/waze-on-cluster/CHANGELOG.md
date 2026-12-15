@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.16.90
+
+Test build of the fork sorinacio/idrive-apps, not one of Robert's releases:
+waze-on-cluster 0.16.7 with the change below.
+
 Apps can now set the size of the CarPlay and Android Auto map on the
 cluster while the car runs. The newest request wins, and the previous one
 comes back when that app gives its size back or closes. With no request,
