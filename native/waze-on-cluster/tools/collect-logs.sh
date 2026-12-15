@@ -10,7 +10,8 @@
 # default) and prints its path: both tools' log files (with their .1), the
 # journal lines the journal service keeps (in RAM: journal.log and its
 # rotations; on /var/opt: the journal-*.log written around failures and at
-# shutdowns), CarPlay's boot recovery state with its log of how each start
+# shutdowns), its samples of each second (samples.log and its rotations,
+# in RAM), CarPlay's boot recovery state with its log of how each start
 # was counted, and the shutdown marks of carplay and aapd,
 # the renderer's and the capture's status files, this boot's journal of the
 # tools and of carplay (what the journal still holds), the list of boots,
@@ -24,13 +25,16 @@
 # lines for them, the aapd patch's status (aapd_patch.js status: its build,
 # edits and backups, and the cluster coding), and what logs_extra.js reads:
 # the patch records, the aapd boot recovery's state, the restart records the
-# boot step kept, the cluster coding's
-# KI_KOMBI_VARIANT, the deploy tool's versions and state, and BMW's restart
-# records, recmgr's crash table and the list of kept core dumps (root's to
-# read: the logs service gets them from the snapshot its firewall unit takes
-# as root, in SNAPSHOT; run by root, it takes them itself),
-# patchd-logs.json: patchd's carplay, marker and AVB lines and its DLT
-# reader's health, and incidents.txt: the tools' INCIDENT lines with the
+# boot step kept, the deploy tool's versions and state, and the cluster the
+# car is coded with, BMW's restart records, recmgr's crash table and the
+# list of kept core dumps (root's to read: the logs service gets them from
+# the snapshot its firewall unit takes as root, in SNAPSHOT; run by root, it
+# takes them itself), kombi-net.txt, the head unit's link to the cluster as
+# it is now: its IPsec associations and counters, the sockets to it,
+# vsomeipd's lines about its services and a ping of it (patchd collects it
+# as root; run by root, it collects it itself),
+# patchd-logs.json: patchd's carplay, marker, AVB and audio lines and its
+# DLT reader's health, and incidents.txt: the tools' INCIDENT lines with the
 # boots and this export, oldest first (logs_extra.js).
 # Everything is gathered in a folder of its own, then scrubbed into the
 # archive's (logs_extra.js scrub: VINs, MAC and IP addresses, network and
@@ -82,6 +86,9 @@ done
 for f in "$ROOT"/run/waze-on-cluster-journal/journal.log* "$ROOT"/var/opt/waze-on-cluster/journal/journal-*.log; do
     copy "$f" "kept-${f##*/}"
 done
+for f in "$ROOT"/run/waze-on-cluster-journal/samples.log*; do
+    copy "$f" "${f##*/}"
+done
 copy "$ROOT/var/opt/waze-on-cluster/boot-recovery.json" boot-recovery.json
 copy "$ROOT/var/opt/waze-on-cluster/shutdown" boot-recovery-shutdown
 copy "$ROOT/var/opt/waze-on-cluster/shutdown-aapd" boot-recovery-shutdown-aapd
@@ -108,9 +115,16 @@ NODE=$(command -v node || echo /usr/bin/node)
 if [ -f "$HERE/carplay_patch.js" ]; then
     "$NODE" "$HERE/carplay_patch.js" probe > "$DIR/carplay-probe.txt" 2>&1
 fi
+AAPD=${WOC_AAPD:-/usr/bin/aapd}
 if [ -f "$HERE/aapd_patch.js" ]; then
-    "$NODE" "$HERE/aapd_patch.js" status > "$DIR/aapd-status.txt" 2>&1
-    "$NODE" "$HERE/aapd_patch.js" probe > "$DIR/aapd-probe.txt" 2>&1
+    if [ "$(id -u 2>/dev/null)" = 0 ]; then
+        "$NODE" "$HERE/aapd_patch.js" status --target "$AAPD" --kombi "$ROOT/run/variant/kombi" > "$DIR/aapd-status.txt" 2>&1
+    else
+        # /run/variant/kombi is root's and the provider's: the cluster as
+        # the root snapshot read it (coding.txt)
+        "$NODE" "$HERE/aapd_patch.js" status --target "$AAPD" --coding-from "$SNAPSHOT/coding.txt" > "$DIR/aapd-status.txt" 2>&1
+    fi
+    "$NODE" "$HERE/aapd_patch.js" probe --target "$AAPD" > "$DIR/aapd-probe.txt" 2>&1
 fi
 if [ -f "$HERE/logs_extra.js" ]; then
     "$NODE" "$HERE/logs_extra.js" report "$DIR" > /dev/null 2>&1
@@ -122,6 +136,7 @@ if [ -f "$HERE/logs_extra.js" ]; then
         done
     fi
     "$NODE" "$HERE/logs_extra.js" patchd "$DIR" > /dev/null 2>&1
+    "$NODE" "$HERE/logs_extra.js" kombi-net "$DIR" > /dev/null 2>&1
 fi
 
 ls -l /var/opt/cluster-render /var/opt/waze-on-cluster /var/opt/waze-on-cluster/journal /var/opt/waze-on-cluster/saved \

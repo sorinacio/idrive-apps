@@ -2,25 +2,28 @@
 
 ## Unreleased
 
-## 0.6.26
+## 0.7.2
 
-The on-board computer's pages have an empty one after the trip page: the BC button turns to the map alone. The page last turned to is shown again after a restart.
+While BMW's navigation guides a route of its own, the cluster and HUD maps
+are hidden and the status says **Hidden while BMW navigation guides**; they
+come back once the route ends. Needs the waze-on-cluster released with it.
 
-## 0.6.25
+## 0.7.1
 
-Map on the whole cluster draws the on-board computer's pages on the right, where the cluster takes BMW's own widget away while the map covers it: the trip's average consumption (fuel and electric), the range (electric, total, the battery's charge) and the trip (distance, driving time, average speed), from the values BMW's on-board computer has, in the head unit's language and the BMW font (in English where the font lacks the language's letters). A short press on the BC button on the turn-signal stalk turns the page; a long press (1.5 s) moves the map between the whole cluster and BMW's window, page shown or not.
+While the turn card is on and the navigation guides with the map on the
+cluster, the cluster's central display area set to Off or Assisted Driving
+View leaves the card without manoeuvres; a line under **Show an example**
+then says what to set instead. Needs the waze-on-cluster released with
+it to show; with an older one there is no line.
 
-## 0.6.24
+## 0.7.0
 
-Map on the whole cluster reads the BMW font from the copy the waze-on-cluster released with it makes (the app cannot read it where BMW keeps it), and tries again every 10 s while it has none; the line under the box says why the font cannot be read.
-
-## 0.6.23
-
-While Map on the whole cluster is ticked, a line under it says where the map is: on the whole cluster, or why it is still in BMW's window (Cluster renderer not running or too old, no speed from the car, the BMW font unreadable, or what the cluster renderer waits for).
-
-## 0.6.22
-
-Map on the whole cluster: the phone's map covers the middle of the cluster, between and over the dials, fading out along their rings and above the bottom strip, and the speed is drawn over the left dial in the head unit's own BMW font, as the stock speedometer reads it. The map goes back to BMW's window by itself whenever the speed is not read for 2 s, the BMW font cannot be read, or the cluster renderer cannot draw it, and when the app stops. The app now starts with the head unit, so the map can show there without opening it. Needs the waze-on-cluster and the cluster-render released with it; with an earlier cluster-render the map stays in BMW's window.
+**Turn card** (At the top, the default, Below the arrow or Off) draws the
+next manoeuvre, the arrival time and the time left over the cluster map,
+over Android Auto's only once you choose a place; **Show an example** shows
+one for 10 seconds. With CarPlay, Apple Maps, Google Maps, Waze and Yandex
+Maps put the car's arrow in the middle of the cluster map.
+Requires the waze-on-cluster released with it.
 
 ## 0.6.21
 

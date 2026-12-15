@@ -54,7 +54,7 @@ lacks.
 | `stop` | `ref`, `anim` |
 | `scene` | `ref`, `target`, `file`, `res`, `sha256`, `contend`, `layers`, `layers_order`, `over_order` ([below](#scene-files)); sent again with its ref, another file in place |
 | `edit` | `ref` (a scene), `lines` ([below](#scene-edits)) |
-| `host` | `ref` (a scene with `layers` 1) or `into` (a target this client's layers are on, [below](#hosting-from-layers)), `target`, `x`, `y`, `w`, `h`, `src_x`, `src_y`, `src_w`, `src_h`, `shown`; optional `edge_top`, `edge_bottom`, `edge_fade`, `edge_dim`, `edge_blur`, `mask_mode`, `mask_feather` ([below](#hosting-another-target)) |
+| `host` | `ref` (a scene with `layers` 1) or `into` (a target this client's layers are on, [below](#hosting-from-layers)), `target`, `x`, `y`, `w`, `h`, `src_x`, `src_y`, `src_w`, `src_h`, `shown`; optional `edge_top`, `edge_bottom`, `edge_fade`, `edge_dim`, `edge_blur` ([below](#hosting-another-target)) |
 | `unhost` | `ref` or `into`, `target`: that host of `target` ends; to a service whose hello has `host_layers` 1 |
 | `cutout` | `target`, `id` (0-255, default 0), `x`, `y`, `w`, `h`: none of the service's layers on the target draw inside the rect ([below](#cut-outs)); the same `id` again moves it; without `w` and `h`, or either 0, it goes; to a service whose hello has `cutout` 1 |
 | `drop` | `ref`: a layer, a scene, an asset no layer samples and no font is over (else refused: `asset in use`), a font no text layer draws from (else refused: `font in use`), a canvas nothing draws in or samples (else refused: `canvas in use`), or a value (its links undone) |
@@ -129,6 +129,7 @@ Kind fields:
 | | `level_bits` | 2 | low bits of each level rounded away (0-3) |
 | | `dirty_threshold` | 8 | tiles differing by at most this many levels are not written (0-64) |
 | | `settle_ms` | 1000 | such a tile is written after this long anyway (0: never) |
+| | `map_updates` | 0 | optional map hint for sparse updates, paced refinement and shared-frame coalescing. Older services ignore it. |
 | | `pan_blocks` | 1 | fast motion as packed 4x4 blocks |
 | | `always_packed` | 0 | optional; 1: every write as packed 4x4 blocks, never the exact atlas. Each update is planned as an exact one (`dirty_threshold`, `settle_ms`, the tiles), and only the blocks in its tiles that changed are written, in place; the whole packed buffer goes only with the layer's first write in a scene or after a failed one, and a still picture writes nothing. Needs `pan_blocks` 1 and `vh` a multiple of 4, else it is off. A target's shared video has it only when all of its videos do. Send it only to a service whose hello has `always_packed` 1 (a service without it ignores it and writes the layer exact); a layer without it is written exact |
 | | `stall_ms` | 6000 | no frame for this long: the layer is stalled (not drawn) |
@@ -194,8 +195,9 @@ one whole atlas each; its first bytes are one 32-bit word a slot, 1 while
 the slot holds a frame the service has not taken. The client sends `shm`
 with the descriptor once a layer is made, and uses the buffer once the
 service's `shm` event has `ok` 1. For a frame it picks a slot whose word is
-0, sets the word to 1, writes the atlas and sends `slot`; the service copies
-the frame out and sets the word to 0. With no slot free, or before `ok`, a
+0, sets the word to 1, writes the atlas and sends `slot`; the service sets
+the word to 0 once it has copied or superseded the frame. With the map
+hint and at least two slots it can hold the newest slot until upload is due. With no slot free, or before `ok`, a
 frame goes whole as an `F` frame. A `shm` for a layer that has one replaces
 it; dropping the layer ends it.
 
@@ -912,21 +914,6 @@ videos only, and not for videos the target draws through one composite.
 Send them only to a service whose hello has `host_edge` 1 (an older one
 ignores them, and draws no edge).
 
-A host may also fade the hosted picture out along the cluster's dials:
-`mask_mode` 1 draws each video another client draws inside the rect with
-an alpha that falls to 0 over `mask_feather` px (28 to 160, 52 by
-default) inside a curve in the target's pixels that follows the KOMBI4
-cluster's dial bezels, the top of the panel and the bottom strip, so what
-is under the target (the stock gauges under `panel`) shows through there
-and the picture is whole between the dials (the shape fitted by
-Hyperionism's Cockpit+ on the car). `mask_mode` 0, the default, draws it
-as it is; anything else is refused (`mask_mode must be a number from 0 to
-1`). The curve is fixed to the 1920x720 panel: it is meant for a host on
-`panel` of an iDrive 7 car coded for the KOMBI4 cluster. A masked video
-hides nothing under it. Send them only to a service whose hello has
-`host_mask` 1: an older one ignores them and draws the picture unmasked,
-so a host that would cover the gauges waits for that hello.
-
 ### Hosting from layers
 
 A client that draws a target with layers only (a cluster theme on `panel`)
@@ -1142,10 +1129,11 @@ Every JSON message has `ev`.
 
 | ev | Fields | When |
 |---|---|---|
-| `hello` | `proto`, `backend` (`id7`, or `id8` on iDrive 8), `targets` (`map:1088x480,panel:1920x720,hud:800x480`, `hud:480x240` once the service has found the F Series HUD: then a client with anything on `hud` is closed and connects again, so lay out from each hello's sizes, README.md "Targets"; on iDrive 8 `map:874x749,hud:353x203,guide:702x213,widget:2240x896,popup:2240x896`, then any a drop-in adds, README.md "iDrive 8"), `repeat` (1: takes `repeat`), `always_packed` (1: takes a video layer's `always_packed`; absent from older services), `host_edge` (1: takes a `host`'s `edge_*`; absent from older services), `host_mask` (1: takes a `host`'s `mask_mode` and `mask_feather`, [Hosting another target](#hosting-another-target); absent from older services), `preload` (1: knows a layer's `preload`; absent from older services), `others_fps` (1: knows a layer's `others_fps`; absent from older services), `render_state` (1: takes the [render state](#render-state) fields), `samplers` (1: takes the [mipmaps and samplers](#mipmaps-and-samplers) fields), `host_layers` (1: takes `host` with `into`, `unhost` and a layer's `hosted`; absent from older services), `host_hide` (1: takes a host's `hide`, [Hosting from layers](#hosting-from-layers); absent from older services), `fresh_ms` (1: takes a video layer's `fresh_ms`; absent from older services), `canvas` (1: takes [canvases](#canvases) and the stencil fields), `curves` (1: takes the eased `interp`s, [above](#animations)), `nodes` (1: takes [pivots and parents](#part-hierarchies)), `draw` (1: takes [draw modes](#draw-modes-and-instances)), `instances` (1: takes instances above 1, [same place](#draw-modes-and-instances)), `cube` (1: takes [cube maps](#cube-maps)), `values` (1: takes [shared values](#shared-values)), `text` (1: takes [fonts and text layers](#text); 0 where the renderer refused their shaders; absent from older services), `shm_frames` (1: takes [shared frames](#shared-frames); absent from older services and off Linux), `scene_anim` (1: takes the [edit lines](#scene-edits) `--play` and `--skip`, the display able to play a file's animation sequences; 0 where it cannot; absent from older services), `over_order` (1: takes a `scene`'s `over_order`; absent from older services), `cutout` (1: takes [cut-outs](#cut-outs); 0 where the display can't cut layers (iDrive 8); absent from older services, which answer `unknown op`) | after the client's hello |
+| `hello` | `proto`, `backend` (`id7`, or `id8` on iDrive 8), `targets` (`map:1088x480,panel:1920x720,hud:800x480`, `hud:480x240` once the service has found the F Series HUD: then a client with anything on `hud` is closed and connects again, so lay out from each hello's sizes, README.md "Targets"; on iDrive 8 `map:874x749,hud:353x203,guide:702x213,widget:2240x896,popup:2240x896`, then any a drop-in adds, README.md "iDrive 8"), `repeat` (1: takes `repeat`), `always_packed` (1: takes a video layer's `always_packed`; absent from older services), `host_edge` (1: takes a `host`'s `edge_*`; absent from older services), `preload` (1: knows a layer's `preload`; absent from older services), `others_fps` (1: knows a layer's `others_fps`; absent from older services), `render_state` (1: takes the [render state](#render-state) fields), `samplers` (1: takes the [mipmaps and samplers](#mipmaps-and-samplers) fields), `host_layers` (1: takes `host` with `into`, `unhost` and a layer's `hosted`; absent from older services), `host_hide` (1: takes a host's `hide`, [Hosting from layers](#hosting-from-layers); absent from older services), `fresh_ms` (1: takes a video layer's `fresh_ms`; absent from older services), `canvas` (1: takes [canvases](#canvases) and the stencil fields), `curves` (1: takes the eased `interp`s, [above](#animations)), `nodes` (1: takes [pivots and parents](#part-hierarchies)), `draw` (1: takes [draw modes](#draw-modes-and-instances)), `instances` (1: takes instances above 1, [same place](#draw-modes-and-instances)), `cube` (1: takes [cube maps](#cube-maps)), `values` (1: takes [shared values](#shared-values)), `text` (1: takes [fonts and text layers](#text); 0 where the renderer refused their shaders; absent from older services), `shm_frames` (1: takes [shared frames](#shared-frames); absent from older services and off Linux), `scene_anim` (1: takes the [edit lines](#scene-edits) `--play` and `--skip`, the display able to play a file's animation sequences; 0 where it cannot; absent from older services), `over_order` (1: takes a `scene`'s `over_order`; absent from older services), `cutout` (1: takes [cut-outs](#cut-outs); 0 where the display can't cut layers (iDrive 8); absent from older services, which answer `unknown op`) | after the client's hello |
 | `layer` | `ref`, `state`, `reason` | the layer's state changed |
 | `target` | `target`, `state`, `holder`, `reason`, `retry_in_ms`, `rendering`, `guide_disabled`, `disabled` | a target's state changed |
 | `budget` | `cap_kb_per_s`, `max_kb_per_s`, `floor_kb_per_s`, `reason` | the upload cap changed |
+| `quarantine` | `reason` | in place of the hello, to an app the [loss guard](README.md#loss-guard) keeps off the display until the next ignition cycle; nothing the client sends on that connection reaches the display. A client may stop sending until it reconnects |
 | `fps_cap` | `fps` (0: not held any more), `app` (the client whose layer holds it; empty with 0) | another client's `others_fps` holds this client's video layers to `fps` updates a second, at another rate, or no longer ([above](#bandwidth-for-a-layer)) |
 | `shm` | `ref`, `ok` (1: the layer's frames may go through its shared buffer), `reason` (why not, with 0) | the answer to `shm` |
 | `error` | `op`, `ref`, `reason`; `line` for an edit line; `target` for a `host`, and `into` for one with `into` | a message was refused, or an edit line changed nothing |
@@ -1155,8 +1143,8 @@ Every JSON message has `ev`.
 
 Layer states (a scene's too, [above](#scene-files)): `shown`; `waiting`
 (its target is not shown yet or is taken, an asset it samples is not
-written yet, or a scene file without `layers` 1 is on its target; `reason`
-says which);
+written yet, a new shader of it waits its turn on the display, or a scene
+file without `layers` 1 is on its target; `reason` says which);
 `suspended` (below an exclusive layer); `stalled` (no content yet: no frame,
 no part with geometry, an asset it samples without pixels; or a video's
 frames stopped); `hidden`; `error` (the renderer refused it). Target states:
@@ -1184,3 +1172,9 @@ that `reason`.
 
 A client that does not read its events (over 1 MiB waiting) is
 disconnected.
+
+After the display service went away right after an app's layers reached it,
+the service may close a client's connection and not answer its next hello
+for a while (up to about 30 s for each app ahead of it), so the apps come
+back one at a time ([loss guard](README.md#loss-guard)); a client reconnects
+and makes its layers again as after any disconnect.

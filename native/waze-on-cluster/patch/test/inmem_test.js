@@ -34,7 +34,7 @@ function test(name, fn, needsBin) { tests.push({ name, fn, needsBin }); }
 const P = inmem.paths('carplay');
 
 function plan(args) {
-    return new Promise((res, rej) => inmem.makePlan('carplay', ['--panel', 'high', '--coding', hu.CODING].concat(args || []), 60000, (e, r) => e ? rej(e) : res(r)));
+    return new Promise((res, rej) => inmem.makePlan('carplay', ['--panel', 'high'].concat(args || []), 60000, (e, r) => e ? rej(e) : res(r)));
 }
 
 test('a plan of the stock build: the record on trial, the overlay reads patched, the file untouched', async () => {
@@ -45,12 +45,13 @@ test('a plan of the stock build: the record on trial, the overlay reads patched,
     assert.strictEqual(rec.enabled, true);
     assert.strictEqual(rec.trial, true, 'a first patch is on trial');
     assert.strictEqual(inmem.kind('carplay'), 'unproven');
-    assert.deepStrictEqual(rec.edits, ['variant', 'selfstart', 'res-mm', 'res-px', 'res-safe1', 'res-safe2', 'mapurl-1', 'mapurl-2', 'showui-1', 'showui-2']);
+    assert.deepStrictEqual(rec.edits, ['variant', 'selfstart', 'res-mm', 'res-px', 'res-safe1', 'res-safe2', 'mapurl-1', 'mapurl-2', 'showui-1', 'showui-2', 'fps-1']);
     const text = fs.readFileSync(P.plan, 'utf8');
-    assert(/^wocplan 1\nbuild-id 5de62156575d737391ea42254e778a97dbbb51f8\n/.test(text) && /\nend 11\n$/.test(text));
+    assert(/^wocplan 1\nbuild-id 5de62156575d737391ea42254e778a97dbbb51f8\n/.test(text) && /\nend 12\n$/.test(text));
     assert(text.indexOf('edit variant 2ba4f0 ecf2f7ff bcf2f7ff\n') > 0, 'Edit 1 at its PATCH.md site');
+    assert(text.indexOf('edit fps-1 207a24 e8776bffff8b00 b81e0000006690\n') > 0, 'Edit 7 at its PATCH.md site');
     const o = cp.execFileSync(process.execPath, [path.join(__dirname, '..', 'carplay_patch.js'), 'overlay', '--target', T, '--plan', P.plan], { encoding: 'utf8' });
-    assert(/^variant:\s+PATCHED -> IC_HIGH/m.test(o) && /^selfstart:\s+SELF-START/m.test(o) && /^showui:\s+PATCHED/m.test(o) && /^overlay:\s+ok$/m.test(o), o);
+    assert(/^variant:\s+PATCHED -> IC_HIGH/m.test(o) && /^selfstart:\s+SELF-START/m.test(o) && /^showui:\s+PATCHED/m.test(o) && /^fps:\s+PATCHED/m.test(o) && /^overlay:\s+ok$/m.test(o), o);
 }, true);
 
 test('the plan of a patched file is refused; a changed file or plan is no longer described', async () => {
@@ -58,7 +59,7 @@ test('the plan of a patched file is refused; a changed file or plan is no longer
     const buf = fs.readFileSync(T);
     buf[0x2ba4f0] = 0xbc;
     fs.writeFileSync(T + '.patched', buf);
-    const r = cp.spawnSync(process.execPath, [path.join(__dirname, '..', 'carplay_patch.js'), 'plan', '--target', T + '.patched', '--panel', 'high', '--coding', hu.CODING, '--out', path.join(dir, 'x.plan')], { encoding: 'utf8' });
+    const r = cp.spawnSync(process.execPath, [path.join(__dirname, '..', 'carplay_patch.js'), 'plan', '--target', T + '.patched', '--panel', 'high', '--out', path.join(dir, 'x.plan')], { encoding: 'utf8' });
     assert.notStrictEqual(r.status, 0);
     assert(/pristine build/.test(r.stderr), r.stderr);
     const t = new Date(Date.now() - 5000);
@@ -108,11 +109,19 @@ test('arm: the plan, the result file and the env (the unit\'s preload first); ag
     assert.deepStrictEqual(a, { armed: true });
     const env = fs.readFileSync(P.env, 'utf8');
     assert.strictEqual(env, 'LD_PRELOAD=/usr/lib/libschedconfig.so.1 ' + process.env.WOC_PRELOAD_LIB + '\nWOC_PATCH_PLAN=' + P.runPlan + '\nWOC_PATCH_RESULT=' + P.result +
-        '\nWOC_PATCH_ID=' + inmem.patchId(inmem.readRecord('carplay')) + '\n');
+        '\nWOC_PATCH_ID=' + inmem.patchId(inmem.readRecord('carplay')) + '\nWOC_GUIDANCE_SOCKET=/run/waze-on-cluster/guidance.sock' +
+        '\nWOC_GUIDANCE_HOOK=cinemo\n');
     assert(fs.readFileSync(P.runPlan).equals(fs.readFileSync(P.plan)));
     assert.strictEqual(fs.readFileSync(P.result, 'utf8'), '');
     fs.writeFileSync(P.result, '{"v":1,"pid":7,"applied":true}\n');
     assert.strictEqual(inmem.arm('carplay', { preload: '/usr/lib/libschedconfig.so.1', user: 'cia_13002' }).already, true);
+    assert.strictEqual(inmem.result('carplay').pid, 7, 'a run\'s result is kept');
+    /* an env an earlier release wrote, without the guidance hook: armed
+     * again, its run's result kept */
+    fs.writeFileSync(P.env, env.replace(/WOC_GUIDANCE_[^\n]*\n/g, ''));
+    assert.strictEqual(inmem.armed('carplay'), false);
+    assert.deepStrictEqual(inmem.arm('carplay', { preload: '/usr/lib/libschedconfig.so.1', user: 'cia_13002' }), { armed: true });
+    assert.strictEqual(fs.readFileSync(P.env, 'utf8'), env);
     assert.strictEqual(inmem.result('carplay').pid, 7, 'a run\'s result is kept');
     assert(inmem.disarm('carplay') && !fs.existsSync(P.env) && !fs.existsSync(P.runPlan));
     assert.strictEqual(inmem.armed('carplay'), false);
@@ -276,7 +285,7 @@ test('woc-patch.sh off: the next start runs carplay as it ships, the record turn
 }, true);
 
 test('the patcher\'s refusals of a file are conflicts; a failure a later try may not meet is not', () => {
-    ['refusing: head unit: unknown variant is not supported', 'refusing: not supported on this cluster (KI_KOMBI_VARIANT 9; the map is made for KI_KOMBI_VARIANT 7)',
+    ['refusing: head unit: unknown variant is not supported', 'refusing: not supported on this cluster (kombi ic_box_high; the map is made for high_4_1)',
         'refusing: variant: not found', 'in memory needs the pristine build on disk: variant edited',
         'refusing: the edited image does not verify (sink)', 'refusing: the plan does not reproduce the edited image (bytes differ)'].forEach((w) => assert.strictEqual(inmem.refusal(w), true, w));
     ['cannot read /usr/bin/carplay: EIO: i/o error'].forEach((w) => assert.strictEqual(inmem.refusal(w), false, w));
@@ -285,9 +294,9 @@ test('the patcher\'s refusals of a file are conflicts; a failure a later try may
     /* each refusal as the conflict patchd reports, in the words the app maps */
     [['refusing: variant: not found', 'not patchable: variant: not found'],
      ['refusing: head unit: unknown variant is not supported', 'not supported on this car (head unit: unknown variant is not supported)'],
-     ['refusing: not supported on this car (KI_KOMBI_VARIANT 0: no cluster display is coded)', 'not supported on this car (KI_KOMBI_VARIANT 0: no cluster display is coded)'],
-     ['refusing: not supported on this cluster (KI_KOMBI_VARIANT 4; the map is made for KI_KOMBI_VARIANT 7)', 'not supported on this cluster (KI_KOMBI_VARIANT 4; the map is made for KI_KOMBI_VARIANT 7)'],
-     ['refusing: built in on this cluster (KI_KOMBI_VARIANT 9: CarPlay and Android Auto stream the cluster map themselves)', 'built in on this cluster (KI_KOMBI_VARIANT 9: CarPlay and Android Auto stream the cluster map themselves)'],
+     ['refusing: not supported on this car (kombi nicht_aktiv: no cluster display is coded)', 'not supported on this car (kombi nicht_aktiv: no cluster display is coded)'],
+     ['refusing: not supported on this cluster (kombi high_35up; the map is made for high_4_1)', 'not supported on this cluster (kombi high_35up; the map is made for high_4_1)'],
+     ['refusing: built in on this cluster (kombi ic_box_high: CarPlay and Android Auto stream the cluster map themselves)', 'built in on this cluster (kombi ic_box_high: CarPlay and Android Auto stream the cluster map themselves)'],
      ['refusing: /etc/aapd.conf: no number SCREENS/KOMBI_DISPLAY/DIMENSIONS/12.3/SA_WIDTHPIXELS', 'aapd.conf not usable: no number SCREENS/KOMBI_DISPLAY/DIMENSIONS/12.3/SA_WIDTHPIXELS'],
      ['in memory needs the pristine build on disk: variant edited', 'in memory needs the pristine build on disk: variant edited']].forEach((c) => assert.strictEqual(inmem.refusalConflict(c[0]), c[1], c[0]));
 });

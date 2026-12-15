@@ -2,27 +2,142 @@
 
 ## Unreleased
 
+## 0.16.7
+
+While BMW's navigation guides a route of its own, the map is off on the
+cluster and the HUD, so they show BMW's map and route; it comes back once
+the route ends. A CarPlay or Android Auto route never hides it.
+
+## 0.16.6
+
+CarPlay and Android Auto maps skip extra picture conversions above 30 fps
+by default and ask the renderer to reduce map traffic on the cluster link.
+
+## 0.16.5
+
+Save logs shows whether CarPlay's or Android Auto's audio glitches come with
+the cluster map's stream, the car's Wi-Fi or the head unit's CPU:
+
+- `samples.log`: once a second, for the last hour or so, the cluster
+  stream's bytes, packets, frames, largest frame, queue wait and losses,
+  the map's pictures and cluster-render's upload, each P2P interface's and
+  wlan1's traffic and errors, and the CPU time and run-queue wait of
+  carplay's, aapd's, the AVB stream handler's, the ALSA routing adapter's
+  and the tool's own threads, with which interface CarPlay and Android Auto
+  use, the Wi-Fi band, the map's state and every process restart. It is
+  kept in RAM only, never on the eMMC.
+- `patchd-logs.json` (`audio`): CarPlay's and Android Auto's own lines
+  about audio glitches, underruns, lost and late packets and
+  retransmissions, with their times.
+
+The head unit's log daemon (DLT) takes a reader only while its tracing is
+on, so while a wireless CarPlay or Android Auto session runs the patch
+service keeps tracing on and raises only that app's Cinemo log contexts to
+INFO; every other app logs as it does. Both go back 25 s after the session
+ends. **Start capture** works as it does, also during a session.
+
+## 0.16.4
+
+On iDrive 7, Android Auto's connection to the phone lets its receive
+buffer grow with the traffic, so the main and cluster map video and the
+audio keep up while the map pans. It takes effect the next time Android
+Auto starts.
+
+## 0.16.3
+
+The shutdown checks for CarPlay and Android Auto run together and wait up to half a second for service status. A slow check leaves the other service’s recovery record intact.
+
+## 0.16.2
+
+CarPlay and Android Auto ask the phone to send the cluster map at most 30
+frames a second, the most the cluster shows, instead of up to 60, to save
+Wi-Fi the phone's audio goes over. Like any change of the patch, it takes
+effect when CarPlay or Android Auto next starts. A build where it does not
+apply gets the rest of the patch without it.
+
+For the Store's anonymous usage statistics, the tool keeps the patch state
+of the CarPlay and Android Auto builds it reads in memory (not on the
+eMMC): each build's version, a short fingerprint, whether it can be
+patched, and which edits it takes, with why for each one it does not;
+for Android Auto also what the patch does to its aapd.conf. It is read
+shortly after each head-unit start, so every start reports, whether or
+not the app is opened.
+
+## 0.16.1
+
+Reading CarPlay's guidance for the turn card cannot crash CarPlay. On a
+CarPlay build where it does not find what it expects, CarPlay runs as it
+ships and the turn card shows the navigation's route box.
+
+## 0.16.0
+
+The turn card shows the phone's own next manoeuvre, from CarPlay's and
+Android Auto's guidance as carplay and aapd receive it, whatever the
+cluster's central display area is set to (Off and Assisted Driving View
+included). The patch in memory passes it on to the tool. While the
+navigation names no phone as guiding, or that phone's guidance doesn't
+come, the card falls back to the navigation's route box, and only then does
+the status line name the setting that keeps the card empty.
+
+## 0.15.3
+
+While the turn card is on, its map shows on the cluster and the navigation
+guides, the status line names the cluster setting that keeps the card
+without manoeuvres: the central display area set to Off or Assisted Driving
+View (`"turn_card_blocked":"off"` or `"assisted_driving_view"`).
+
+## 0.15.2
+
+The turn card writes road names in Korean, Japanese, Chinese (Simplified and Traditional), Hebrew, Arabic, Persian, Thai, Georgian and Armenian where it showed question marks: Arabic joined, Hebrew and Arabic right to left. Each script's letters are read from its own file the first time a road name needs them. Their fonts' licence (SIL Open Font License 1.1) is installed with the tool.
+
+## 0.15.1
+
+With the map on both the cluster and the HUD, the moving HUD map goes as packed blocks while the upload to the cluster is short, so the cluster map keeps more of its frame rate: at 2500 KB/s about 7 frames a second instead of about 5, with the HUD at its 10. The HUD alone still goes exact.
+
+## 0.15.0
+
+A turn card shows the next manoeuvre, the arrival time and the time left
+over the cluster map while the BMW navigation guides, CarPlay's guidance
+included: a turn, a fork, a roundabout's exit or the destination, with the
+distance and the road. It is at the top of the map unless the app's Turn
+card says Below the arrow or Off; until a place is chosen there, Android
+Auto's map, which draws its own turn card, gets none. The card never keeps
+the cluster's map slot by itself: it shows only while the map's video does.
+The arrival time shows only where it agrees with the car's clock plus the
+time left, or as that sum where the phone's is a time zone off; otherwise
+the card has none. Its font's licence (Apache-2.0) is installed with the
+tool.
+
+Apple Maps, Google Maps, Waze and Yandex Maps put the car's arrow in the
+middle of the cluster map: CarPlay's patch gives the phone a narrow safe
+area down the middle of the map (8x368 at 534,72) and asks it for the map
+alone, without its own turn card or arrival time. On a carplay build where
+the patch cannot ask for the map alone, the safe area is 504x368 at 286,72.
+An update plans the patch with the safe area for its build; one set with
+`--safe` is kept.
+
 ## 0.14.33
 
-patchd looks for the BMW font in `/mnt/dataro/dataro1` and then `/mnt/dataro/dataro2` (`hmi/common/font/BMWTARG.ttf`) and copies the first it finds: on firmware P18_23w44 it is in dataro1 and dataro2 is empty, so 0.14.32 copied nothing and the map stayed in BMW's window. The journal names each folder's reason when neither has it.
+`kombi-net.txt` is collected when you press Save logs; like the rest of the archive it is gathered in RAM and reaches the head unit's flash only inside the saved archive.
+The log file on the head unit's flash takes at most 512 bytes a second (64 KB in reserve), so no run of repeated lines can wear it; the journal still gets every line.
 
 ## 0.14.32
 
-patchd copies the head unit's BMW font (`/mnt/dataro/dataro2/hmi/common/font/BMWTARG.ttf`) next to its socket at each start, for Maps on cluster's map on the whole cluster, which draws the speed in it but cannot read it where BMW keeps it. The journal says whether it was copied, and which fonts the folder holds when not.
+Save logs adds `kombi-net.txt`: the head unit's link to the cluster as it was when the Logs page opened (a ping of the cluster, the IPsec associations and counters, the sockets to it and vsomeipd's lines about its services), so a report of the map going with "display service not available" shows whether the cluster still answers.
 
 ## 0.14.31
 
-patchd saves Maps on cluster's Map on the whole cluster (`cluster-view`, kept as `cluster_view` with the other map settings and per driver profile). The render leaves that setting to the app.
+On the F Series HUD (480x240, seen on a Z4 G29 and a 1 Series F40), the HUD map's Standard size is 57 % of the HUD's width, centred with room around it: not cut off at the edges, Position moves it in every direction and Size makes it larger and smaller.
 
 ## 0.14.30
 
-Numbered above robertnisipeanu/idrive-apps' 0.14.29 so the Store offers this build in its place on a car that took that one. What ships is this fork's 0.14.29: Robert's 0.14.28 with the larger Android Auto map by default.
+Boot recovery's watcher and the journal keeper, which run all the time, are native (Rust): each needs a few MB of memory where it needed about 50, less CPU, and keeps the same files. So are the boot checks that run before CarPlay and Android Auto start, which take milliseconds instead of starting Node.
 
 ## 0.14.29
 
-patchd's `apply` takes `res` and `safe`, so CarPlay can advertise a larger cluster map than 1088x480 (up to the 1920x720 panel) at the same physical size: the phone draws the same map at more pixels, and the render scales it to its `tex_size`. An apply without them, such as the app's Patch button, keeps 1088x480.
+The cluster coding is read as the head unit's own software publishes it, not from a fixed place in the coding data, so cars whose coding data is laid out differently (older software, other coding versions) are recognised as the cluster they are coded with. Save logs names the cluster the same way.
 
-Android Auto's cluster map can be drawn at a large size: patchd's `aa-size` (`standard` or `large`, kept in `aa-size`) gives the phone a 1920x1080 stream (the shipped aapd.conf's own codec size) with the map in its top 1920x846, at 1.5 times the density, so it draws the same map at 1.5 times the pixels; the render crops and scales it to its `tex_size` as before (`aa-crop.env`). The standard size is unchanged.
+On head-unit software without vsomeip 3 (2019 software), Maps on cluster says Not supported on this head unit and patches nothing.
 
 ## 0.14.28
 

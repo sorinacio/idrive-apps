@@ -5,6 +5,7 @@
 #include <time.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <iterator>
@@ -127,14 +128,13 @@ Compositor::~Compositor()
     }
     if (atlas_view_fx_) gpu_->drop_effect(atlas_view_fx_);
     if (block_view_fx_) gpu_->drop_effect(block_view_fx_);
+    if (map_fx_) gpu_->drop_effect(map_fx_);
     if (atlas_fx_) gpu_->drop_effect(atlas_fx_);
     if (block_fx_) gpu_->drop_effect(block_fx_);
     if (image_fx_) gpu_->drop_effect(image_fx_);
     if (text_fx_) gpu_->drop_effect(text_fx_);
     if (sdf_fx_) gpu_->drop_effect(sdf_fx_);
     for (int fx : edge_fx_)
-        if (fx) gpu_->drop_effect(fx);
-    for (int fx : mask_fx_)
         if (fx) gpu_->drop_effect(fx);
     if (cut_fx_) gpu_->drop_effect(cut_fx_);
 }
@@ -181,28 +181,10 @@ bool Compositor::edge_effects()
         std::string why;
         if (!(edge_fx_[0] = gpu_->effect(kQuadVertexShader, kEdgeAtlasFragmentShader, &why)))
             log_warn("compositor: no edges for hosts: %s", why.c_str());
-        else if (!(edge_fx_[1] = gpu_->effect(kQuadVertexShader, kEdgeBlockFragmentShader, &why)))
+        else if (!(edge_fx_[1] = gpu_->effect(kQuadVertexShader, edge_block_shader(false).c_str(), &why)))
             log_warn("compositor: no edges for hosts' packed videos: %s", why.c_str());
     }
     return edge_fx_[0] != 0;
-}
-
-/* Compiled at the first mask a host asks for, both or neither; refused, the
- * hosted picture is drawn unmasked. */
-bool Compositor::mask_effects()
-{
-    if (!mask_tried_) {
-        mask_tried_ = true;
-        std::string why;
-        if (!(mask_fx_[0] = gpu_->effect(kQuadVertexShader, kMaskAtlasFragmentShader, &why))) {
-            log_warn("compositor: no masks for hosts: %s", why.c_str());
-        } else if (!(mask_fx_[1] = gpu_->effect(kQuadVertexShader, kMaskBlockFragmentShader, &why))) {
-            log_warn("compositor: no masks for hosts' packed videos: %s", why.c_str());
-            gpu_->drop_effect(mask_fx_[0]);
-            mask_fx_[0] = 0;
-        }
-    }
-    return mask_fx_[0] != 0 && mask_fx_[1] != 0;
 }
 
 uint32_t Compositor::admit(uint64_t owner, int target, int64_t pixel_bytes, std::string *err)
@@ -250,9 +232,13 @@ uint64_t Compositor::memory() const
     return bytes;
 }
 
+const char *const Compositor::kShaderWaitReason = "a new shader waits its turn on the display";
+
 int Compositor::compile(const std::string &vs, const std::string &fs, std::string *err)
 {
     const int fx = gpu_->effect(vs.c_str(), fs.c_str(), err);
+    if (fx)
+        fx_hash_[fx] = std::hash<std::string>()(vs + '\0' + fs);
     std::vector<EffectInput> in;
     if (fx && gpu_->inputs(fx, &in)) {
         std::map<std::string, EffectInput> &known = inputs_[fx];
@@ -265,6 +251,7 @@ int Compositor::compile(const std::string &vs, const std::string &fs, std::strin
 void Compositor::drop_effect(int fx)
 {
     inputs_.erase(fx);
+    fx_hash_.erase(fx);
     gpu_->drop_effect(fx);
 }
 
@@ -340,11 +327,182 @@ void Compositor::apply_binds(Entry &e)
     t.dirty = true;
 }
 
+std::vector<size_t> Compositor::shader_hashes(const Entry &e) const
+{
+    std::vector<size_t> out;
+    auto add = [&](int fx) {
+        auto h = fx_hash_.find(fx);
+        if (h != fx_hash_.end())
+            out.push_back(h->second);
+    };
+    if (e.effect)
+        add(e.effect);
+    if (e.layer->layer_kind() == LayerKind::Mesh)
+        for (int fx : static_cast<const MeshLayer *>(e.layer.get())->effects())
+            add(fx);
+    return out;
+}
+
+bool Compositor::shaders_go(const Entry &e)
+{
+    if (shader_pace_ms_ <= 0)
+        return true;
+    const int ti = e.layer->target();
+    Target &t = targets_[ti];
+    std::set<size_t> fresh;
+    for (size_t h : shader_hashes(e))
+        if (!fx_sent_.count(h) && !t.fx_pending.count(h))
+            fresh.insert(h);
+    if (fresh.empty())
+        return true;
+    /* The display gets a scene it has not had as one whole when it
+     * fetches it: a new shader goes into one only while the display
+     * fetches it or has it. */
+    const bool fetched = slots_->fetched(ti);
+    if (!fetched && !slots_->fetching(ti))
+        return false;
+    refill_shaders();
+    const double n = (double)fresh.size();
+    /* A burst goes at once; past it, one every shader_pace_ms (a mesh with
+     * more new shaders than a burst, once the burst is whole). */
+    if (fx_tokens_ < std::min(n, (double)shader_burst_))
+        return false;
+    fx_tokens_ -= n;
+    (fetched ? fx_sent_ : t.fx_pending).insert(fresh.begin(), fresh.end());
+    return true;
+}
+
+void Compositor::refill_shaders()
+{
+    /* Shaders pending in a scene the display fetches count against the
+     * burst until it has it. */
+    size_t held = 0;
+    for (size_t ti = 0; ti < targets_.size(); ti++)
+        if (slots_->fetching((int)ti))
+            held += targets_[ti].fx_pending.size();
+    fx_cap_ = (double)shader_burst_ - (double)std::min(held, (size_t)shader_burst_);
+    if (fx_refill_ms_ >= 0 && now_ms_ > fx_refill_ms_ && fx_tokens_ < fx_cap_)
+        fx_tokens_ = std::min(fx_cap_, fx_tokens_ + (double)(now_ms_ - fx_refill_ms_) / (double)shader_pace_ms_);
+    fx_refill_ms_ = now_ms_;
+}
+
+void Compositor::settle_shaders()
+{
+    for (size_t ti = 0; ti < targets_.size(); ti++) {
+        Target &t = targets_[ti];
+        if (t.fx_pending.empty())
+            continue;
+        if (slots_->fetched((int)ti)) {
+            fx_sent_.insert(t.fx_pending.begin(), t.fx_pending.end());
+            t.fx_pending.clear();
+            continue;
+        }
+        if (slots_->fetching((int)ti))
+            continue;
+        /* The fetch ended without the display having the scene: the next
+         * fetch gets these paced. */
+        auto brings = [&](const Entry &e) {
+            if (!e.layer->attached())
+                return false;
+            for (size_t h : shader_hashes(e))
+                if (t.fx_pending.count(h))
+                    return true;
+            return false;
+        };
+        for (auto &kv : layers_)
+            if (kv.second.layer->target() == (int)ti && brings(kv.second))
+                withdraw(kv.second, nullptr);
+        for (auto &ck : canvases_)
+            if (ck.second.canvas->target() == (int)ti)
+                for (auto &kv : ck.second.layers)
+                    if (brings(kv.second))
+                        withdraw(kv.second, &ck.second);
+        t.fx_pending.clear();
+    }
+}
+
+void Compositor::withdraw(Entry &e, CanvasEntry *in)
+{
+    Target &t = targets_[e.layer->target()];
+    if (e.held) {
+        e.held = false;
+        t.held_n--;
+        e.layer->hold_scene(nullptr);
+    }
+    e.layer->detach(true);
+    e.drawn = false;
+    e.order = -1;
+    e.fx_wait = fx_waiting_ = true;
+    if (in)
+        in->canvas->touch();
+    t.dirty = true;
+    mark_arrangement_dirty();
+}
+
+void Compositor::forget_shaders()
+{
+    fx_sent_.clear();
+    fx_tokens_ = fx_cap_ = shader_burst_;
+    for (Target &t : targets_)
+        t.fx_pending.clear();
+}
+
+void Compositor::admit_shaders()
+{
+    if (!fx_waiting_)
+        return;
+    refill_shaders();
+    if (fx_tokens_ < 1.0)
+        return;
+    fx_waiting_ = false;
+    bool any = false;
+    for (auto &kv : layers_) {
+        Entry &e = kv.second;
+        if (!e.fx_wait)
+            continue;
+        Target &t = targets_[e.layer->target()];
+        if (!t.graph) {
+            e.fx_wait = false;   /* attached when its scene is published */
+            continue;
+        }
+        attach(e, t);
+        if (e.layer->attached()) {
+            any = true;
+            apply_binds(e);
+            if (on_admitted)
+                on_admitted(e.owner, e.layer->target(), now_ms_);
+        }
+    }
+    for (auto &ck : canvases_)
+        for (auto &kv : ck.second.layers) {
+            Entry &e = kv.second;
+            if (!e.fx_wait)
+                continue;
+            if (!ck.second.canvas->attached()) {
+                e.fx_wait = false;   /* attached when its canvas is */
+                continue;
+            }
+            attach_in(e, ck.second);
+            if (e.layer->attached()) {
+                any = true;
+                if (on_admitted)
+                    on_admitted(e.owner, e.layer->target(), now_ms_);
+            }
+        }
+    if (any)
+        mark_arrangement_dirty();
+}
+
 void Compositor::attach(Entry &e, Target &t)
 {
     std::string err;
     e.drawn = false;
     e.order = -1;   /* arranged again: shown and ordered in the same flush */
+    if (!shaders_go(e)) {
+        e.fx_wait = fx_waiting_ = true;
+        return;
+    }
+    e.fx_wait = false;
     e.flushed = Look();
     if (e.held) {
         e.held = false;
@@ -396,12 +554,25 @@ uint32_t Compositor::add_video(uint64_t owner, int target, const LayerParams &lp
     const bool pan = vp.pan_blocks && vp.h % 4 == 0;
     const bool packed_only = pan && vp.always_packed;
     const size_t atlas = (size_t)vp.w * crk::atlas_height(vp.h);
-    const size_t bytes = atlas * (packed_only ? 3 : 4) + (pan ? crk::block_bytes(vp.w, vp.h) : 0);
+    const bool map = vp.map_updates && pan && !packed_only && vp.w == 1088 && vp.h == 480;
+    const size_t bytes = atlas * (packed_only ? 3 : 4) + (pan ? crk::block_bytes(vp.w, vp.h) : 0) +
+                         (map ? 3 * MapUpload::kBytes + 2 * MapUpload::kTable : 0);
     const uint32_t id = admit(owner, target, (int64_t)bytes + (int64_t)composites - (int64_t)now_composites, err);
     if (!id)
         return 0;
     Entry &e = layers_[id];
-    e.layer.reset(new VideoLayer(id, target, ++seq_, pacer_for(target), atlas_fx_, block_fx_, vp, now_ms));
+    if (map && !map_tried_) {
+        map_tried_ = true;
+        std::string why;
+        map_fx_ = gpu_->effect(kQuadVertexShader, crk::map_block_shader().c_str(), &why);
+        if (map_fx_)
+            edge_fx_[2] = gpu_->effect(kQuadVertexShader, edge_block_shader(true).c_str(), &why);
+        if (!edge_fx_[2])
+            log_warn("map dictionary unavailable: %s", why.c_str());
+    }
+    const bool indexed = map && map_fx_ && edge_fx_[2];
+    e.layer.reset(new VideoLayer(id, target, ++seq_, pacer_for(target), atlas_fx_, indexed ? map_fx_ : block_fx_,
+                                 vp, now_ms, indexed));
     e.layer->params = lp;
     e.owner = owner;
     e.pixel_bytes = bytes;
@@ -433,6 +604,7 @@ uint32_t Compositor::add_image(uint64_t owner, int target, const LayerParams &lp
 uint32_t Compositor::add_effect(uint64_t owner, int target, const LayerParams &lp, const std::string &vs,
                                 const std::string &fs, uint32_t time_fps, int64_t now_ms, std::string *err)
 {
+    now_ms_ = std::max(now_ms_, now_ms);   /* its shaders' turn (shaders_go) */
     if (target < 0 || target >= (int)targets_.size()) {
         *err = "unknown target";
         return 0;
@@ -602,6 +774,10 @@ bool Compositor::add_part(uint64_t owner, uint32_t layer, uint32_t part, const s
             drop_effect(fx);
         return false;
     }
+    if (m->attached() && !shaders_go(*en)) {
+        withdraw(*en, in);   /* a new shader on a mesh on the display: the mesh waits whole */
+        return true;
+    }
     touch(m);
     return true;
 }
@@ -753,6 +929,11 @@ void Compositor::attach_in(Entry &e, CanvasEntry &c)
     Target &t = targets_[e.layer->target()];
     if (!c.canvas->attached())
         return;
+    if (!shaders_go(e)) {
+        e.fx_wait = fx_waiting_ = true;
+        return;
+    }
+    e.fx_wait = false;
     std::string err;
     if (!e.layer->attach(c.canvas->graph(), now_ms_, &err)) {
         e.error = err;
@@ -1789,11 +1970,6 @@ std::string Compositor::scene_text(uint32_t id) const
                           edge_tried_ && !edge_fx_[0] ? ", not drawn here" : "");
             text += b;
         }
-        if (h.edge.masked()) {
-            std::snprintf(b, sizeof b, ", masked along the dials (feather %u)%s", h.edge.feather,
-                          mask_tried_ && !mask_fx_[0] ? ", not drawn here" : "");
-            text += b;
-        }
     }
     return text;
 }
@@ -2094,7 +2270,7 @@ bool Compositor::arrangement_needed(int64_t now_ms) const
         if (p.klass != s.klass || p.z != s.z || p.others_fps != s.others_fps || p.visible != s.visible ||
             p.exclusive != s.exclusive || p.prewarm != s.prewarm || p.preload != s.preload ||
             p.contend != s.contend || p.guide_hold != s.guide_hold || p.yield != s.yield ||
-            l.ready(now_ms) != s.ready || l.on_display() != s.shown || !l.refusal().empty() != s.refused)
+            l.ready(now_ms) != s.ready || (l.on_display() && !e.fx_wait) != s.shown || !l.refusal().empty() != s.refused)
             return true;
         if (!e.binds.empty() && (assets_have(e) != s.have || assets_clean(e) != s.clean ||
                                  (asset_refused(e) != 0) != s.aref))
@@ -2106,6 +2282,8 @@ bool Compositor::arrangement_needed(int64_t now_ms) const
 void Compositor::arrange(int64_t now_ms)
 {
     now_ms_ = now_ms;
+    settle_shaders();
+    admit_shaders();
     if (!arrangement_needed(now_ms)) {
         for (Target &t : targets_)
             t.fade_ms = now_ms;
@@ -2145,7 +2323,7 @@ void Compositor::arrange(int64_t now_ms)
             s.guide_hold = p.guide_hold;
             s.yield = p.yield;
             s.ready = l.ready(now_ms);
-            s.shown = l.on_display();
+            s.shown = l.on_display() && !e.fx_wait;   /* waiting for its shaders: not on the display */
             s.refused = !l.refusal().empty();
             s.have = e.binds.empty() || assets_have(e);
             s.clean = e.binds.empty() || assets_clean(e);
@@ -2228,11 +2406,9 @@ void Compositor::arrange(int64_t now_ms)
             if (e.layer->layer_kind() == LayerKind::Video) {
                 VideoEdge ed = edge_for((int)ti, e);
                 if (ed.on() && !edge_effects())
-                    ed.top = ed.bottom = ed.fade = ed.dim = ed.blur = 0;
-                if (ed.masked() && !mask_effects())
-                    ed.mask = 0;
-                if (static_cast<VideoLayer *>(e.layer.get())->set_edge(ed, edge_fx_[0], edge_fx_[1], mask_fx_[0],
-                                                                       mask_fx_[1])) {
+                    ed = VideoEdge();
+                auto *video = static_cast<VideoLayer *>(e.layer.get());
+                if (video->set_edge(ed, edge_fx_[0], edge_fx_[video->dictionary() ? 2 : 1])) {
                     t.dirty = true;
                     mark(e, t.arr.order[pos], t);
                 }
@@ -2313,14 +2489,14 @@ VideoEdge Compositor::edge_for(int ti, const Entry &e) const
             continue;
         for (const auto &hk : s.hosts) {
             const Host &h = hk.second;
-            if (!h.shown || !h.edge.any() || x0 < h.rect.x || y0 < h.rect.y || x1 > (int64_t)h.rect.x + h.rect.w ||
+            if (!h.shown || !h.edge.on() || x0 < h.rect.x || y0 < h.rect.y || x1 > (int64_t)h.rect.x + h.rect.w ||
                 y1 > (int64_t)h.rect.y + h.rect.h)
                 continue;
             return clamped(h.edge);
         }
     }
     const LayerHost *lh = layer_hosts_.empty() ? nullptr : layer_host_of(ti, e);
-    return lh && lh->host.edge.any() ? clamped(lh->host.edge) : VideoEdge();
+    return lh && lh->host.edge.on() ? clamped(lh->host.edge) : VideoEdge();
 }
 
 void Compositor::fade(int ti, Target &t, int64_t now_ms)
@@ -2765,9 +2941,12 @@ const crk::UploadPacer &Compositor::pacer_for(int target) const
 
 void Compositor::evidence(const TargetSpec &t, Evidence e, int64_t now_ms, const std::string &detail)
 {
-    if (t.share)
-        log_info("target %s: %s (the HUD share's: the upload cap stays)", t.name.c_str(), detail.c_str());
-    else
+    if (t.share) {
+        uint64_t skipped = 0;
+        if (share_logged_[std::make_pair(t.name, e)].due(now_ms, 10000, &skipped))
+            log_info("target %s: %s (the HUD share's: the upload cap stays%s)", t.name.c_str(), detail.c_str(),
+                     skipped ? (", " + std::to_string(skipped) + " more not logged").c_str() : "");
+    } else
         governor_.evidence(e, now_ms, detail);
 }
 
@@ -3239,6 +3418,12 @@ int64_t Compositor::wake_in_ms(int64_t now_ms) const
         if (w > 0 && (best < 0 || w < best))
             best = w;
     };
+    if (fx_waiting_ && shader_pace_ms_ > 0 && fx_tokens_ < fx_cap_) {
+        /* at the next whole token (at the cap, what waits waits for a
+         * target's fetch, not for time) */
+        const double frac = fx_tokens_ - std::floor(fx_tokens_);
+        at(std::max<int64_t>(1, (int64_t)((1.0 - frac) * shader_pace_ms_ + 0.999)));
+    }
     for (const auto &kv : layers_)
         if (slots_->flushing(kv.second.layer->target()))
             at(kv.second.layer->wake_in_ms(now_ms));
@@ -3323,6 +3508,10 @@ LayerState Compositor::state(uint32_t id, std::string *reason) const
             return LayerState::Hidden;
         if (!l.ready(now_ms_) || !assets_have(e))
             return LayerState::Stalled;
+        if (e.fx_wait && shaders_turn(l.target())) {
+            *reason = kShaderWaitReason;
+            return LayerState::Waiting;
+        }
         if (e.drawn)
             return LayerState::Shown;
         if (in->canvas->attached() && !assets_clean(e)) {
@@ -3345,6 +3534,10 @@ LayerState Compositor::state(uint32_t id, std::string *reason) const
         return LayerState::Hidden;
     if (!l.ready(now_ms_) || !assets_have(e))
         return LayerState::Stalled;
+    if (e.fx_wait && shaders_turn(l.target())) {
+        *reason = kShaderWaitReason;
+        return LayerState::Waiting;
+    }
     if (layers_wait(l.target())) {
         *reason = "scene";
         return LayerState::Waiting;
@@ -3539,6 +3732,7 @@ void Compositor::unpublish(const TargetSpec &spec)
             kv.second.layer->detach(false);
             kv.second.drawn = false;
             kv.second.order = -1;
+            kv.second.fx_wait = false;   /* attached when the scene is published again */
         }
     for (auto &kv : assets_)
         if (kv.second.asset->target() == ti)
@@ -3556,6 +3750,7 @@ void Compositor::unpublish(const TargetSpec &spec)
             kv.second.layer->detach(false);
             kv.second.drawn = false;
             kv.second.order = -1;
+            kv.second.fx_wait = false;
         }
         ck.second.canvas->detach(false);
     }
@@ -3563,6 +3758,7 @@ void Compositor::unpublish(const TargetSpec &spec)
         t.composite->detach(false);
     if (t.file)
         host_serial_++;   /* what it hosted is not drawable any more */
+    t.fx_pending.clear();
     t.graph.reset();   /* borrows t.file's scene */
     t.file.reset();
     t.file_of = 0;

@@ -27,6 +27,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <vector>
+#include <string>
 
 namespace crk {
 
@@ -35,6 +36,8 @@ namespace crk {
  * atlas shader's. Bytes come back exactly from the RGBA8 texels as
  * floor(s * 255 + 0.5) in highp floats, a selector byte at a time. */
 extern const char *const kBlockFragmentShader;
+extern const char *const kMapLookup;
+std::string map_block_shader();
 
 /* The buffer's size for a w x h picture (both multiples of 4). */
 inline uint32_t block_texels_w(uint32_t w) { return w / 2; }

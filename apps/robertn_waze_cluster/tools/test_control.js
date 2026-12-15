@@ -44,7 +44,7 @@
  */
 const assert = require('assert');
 const fs = require('fs');
-const { WazeClusterControl, SIZE, SAFE, ZOOM_STEP, HUD_SIZE_STEPS } = require('../src/waze_cluster_control.js');
+const { WazeClusterControl, SIZE, ZOOM_STEP, HUD_SIZE_STEPS } = require('../src/waze_cluster_control.js');
 const { LogsControl } = require('../src/logs_control.js');
 const { FakeRender, FakePatch, FakeLogs, RENDER_PAGE, RENDER_FPS } = require('./fakes.js');
 
@@ -108,6 +108,28 @@ test('explicit capture and early stop follow capture status without applying a p
     c.close();
 });
 
+test('the turn card\'s line: what to set in the car while the render names a cluster setting as the cause; none otherwise or from a render without it',
+    async (render) => {
+        const c = control();
+        c.open();
+        await until('render status', () => c.renderStatus);
+        assert.strictEqual(c.turnCardHint(), '', 'no cause: no line');
+        for (const cause of ['off', 'assisted_driving_view']) {
+            render.turnCardBlocked = cause;
+            render.announce(render.state, render.reason);
+            await until(cause, () => c.turnCardHint() === 'Instrument cluster \u203a Central display area: Map view or Route preview');
+        }
+        render.turnCardBlocked = 'something_newer';
+        render.announce(render.state, render.reason);
+        await until('a cause the app does not know', () => c.renderStatus.turn_card_blocked === 'something_newer');
+        assert.strictEqual(c.turnCardHint(), '');
+        render.turnCardBlocked = null;
+        render.announce(render.state, render.reason);
+        await until('cleared', () => c.renderStatus.turn_card_blocked === undefined);
+        assert.strictEqual(c.turnCardHint(), '');
+        c.close();
+    });
+
 test('connected, original: not patched', async (render, patch) => {
     const c = control();
     c.open();
@@ -162,6 +184,36 @@ test('the map follows the stream; the app sends the render nothing for it', asyn
     /* The DLT capture window is the Capture button's alone. */
     assert(!patch.received.some((m) => m.cmd === 'capture-start'), 'the stream does not arm capture');
     assert.strictEqual(SIZE, '1088x480');
+    c.close();
+});
+
+test('BMW\'s own route: both maps hidden while it guides, back after; nothing sent, Show on kept', async (render, patch) => {
+    const c = control();
+    c.open();
+    await until('connected', () => c.connectedRender() && c.connectedPatch());
+    patch.res = SIZE;
+    patch.safe = null;
+    patch.announce('patched', 'high', null);
+    render.stream(true);
+    c.showOn('both');
+    await until('both', () => render.cluster === 1 && render.hud === 1 && c.renderStatus.hud === 1 &&
+        /^Cluster map: Showing/.test(c.mapText()) && c.hudText() === 'HUD map: Showing');
+    render.received.length = 0;
+    render.bmwRoute = true;
+    render.stream(true);
+    await until('hidden', () => c.mapText() === 'Cluster map: Hidden while BMW navigation guides' &&
+        c.hudText() === 'HUD map: Hidden while BMW navigation guides');
+    assert.strictEqual(c.shownOn(), 'both', 'Show on as chosen');
+    render.bmwRoute = false;
+    render.stream(true);
+    await until('back', () => /^Cluster map: Showing/.test(c.mapText()) && c.hudText() === 'HUD map: Showing');
+    c.showOn('cluster');
+    await until('the cluster', () => render.hud === 0 && c.hudText() === 'HUD map: Off');
+    render.bmwRoute = true;
+    render.stream(true);
+    await until('the cluster hidden, the HUD off', () => c.mapText() === 'Cluster map: Hidden while BMW navigation guides' &&
+        c.hudText() === 'HUD map: Off');
+    assert(!render.received.some((m) => m.cmd === 'guide'), 'nothing about the turn box sent');
     c.close();
 });
 
@@ -338,7 +390,7 @@ test('where the map shows: the cluster by default; the HUD and both through the 
     c.open();
     await until('connected', () => c.connectedRender() && c.connectedPatch());
     patch.res = SIZE;
-    patch.safe = SAFE;
+    patch.safe = null;
     patch.announce('patched', 'high', null);
     render.stream(true);
     await until('the cluster', () => c.shownOn() === 'cluster' && /^Cluster map: Showing/.test(c.mapText()) && c.hudText() === 'HUD map: Off');
@@ -531,7 +583,7 @@ test('the HUD map position: 10 px a press each way, Centre back; the render move
 
 test('a page opened while the map is up reads it, again after closing', async (render, patch) => {
     patch.res = SIZE;
-    patch.safe = SAFE;
+    patch.safe = null;
     patch.announce('patched', 'high', null);
     render.stream(true);
     await until('fake showing', () => render.state === 'showing');
@@ -615,7 +667,7 @@ test('extra status fields are ignored; an unrecognised state is not shown as pat
     c.close();
 });
 
-test('an older full-frame safe area prompts CarPlay\'s Patch button, which writes the default', async (render, patch) => {
+test('a safe area other than the daemon\'s default prompts CarPlay\'s Patch button, which writes the default', async (render, patch) => {
     const c = control();
     c.open();
     await until('connected', () => c.connectedPatch() && c.connectedRender());
@@ -627,37 +679,42 @@ test('an older full-frame safe area prompts CarPlay\'s Patch button, which write
     await until('update safe area', () => c.statusText() === 'Status: Update needed');
     c.enableMap();
     await until('applied', () => patch.count('apply') === 1 && !patch.busy);
-    assert.strictEqual(patch.safe, SAFE);
+    assert.strictEqual(patch.safe, null);
     await until('current', () => c.statusText() === 'Status: Patched' && c.mapText() === 'Cluster map: Waiting for the phone');
     /* A daemon that omits safe (before the safe area) is taken as current. */
     patch._broadcast({ ev: 'status', state: 'patched', panel: 'high', mode: 'avb', res: '1088x480' });
     await until('older daemon', () => c.statusText() === 'Status: Patched' && c.mapText() === 'Cluster map: Waiting for the phone' && c.patchStatus.safe === undefined);
-    assert.strictEqual(SAFE, '504x368+286+72');
-    /* The safe area 0.10.6 wrote: its Patch button is prompted, and writes SAFE. */
-    patch.safe = '476x306+306+72';
-    patch.announce('patched', 'high', null);
-    await until('0.10.6 safe area', () => c.statusText() === 'Status: Update needed');
-    c.enableMap();
-    await until('applied again', () => patch.count('apply') === 2 && !patch.busy);
-    assert.strictEqual(patch.safe, SAFE);
-    await until('current again', () => c.statusText() === 'Status: Patched');
+    /* Any safe area the daemon reports is not its default (504x368 at 286,72 of
+     * earlier releases, 0.10.6's, a custom one): its Patch button is prompted and
+     * writes the default, which the daemon reports as none. */
+    let applies = 1;
+    for (const other of ['504x368+286+72', '476x306+306+72', '8x368+534+72']) {
+        patch.safe = other;
+        patch.announce('patched', 'high', null);
+        await until(other + ' safe area', () => c.statusText() === 'Status: Update needed');
+        c.enableMap();
+        applies++;
+        await until('applied again', () => patch.count('apply') === applies && !patch.busy);
+        assert.strictEqual(patch.safe, null);
+        await until('current again', () => c.statusText() === 'Status: Patched');
+    }
     c.close();
 });
 
-test('a patch with the cluster map URL without the arrival-time card prompts CarPlay\'s Patch button, which writes it', async (render, patch) => {
+test('a patch with the URLs the phone is asked for in an earlier release\'s form prompts CarPlay\'s Patch button, which writes them', async (render, patch) => {
     const c = control();
     c.open();
     await until('connected', () => c.connectedPatch() && c.connectedRender());
     patch.res = SIZE;
-    patch.safe = SAFE;
-    patch.mapurl = 'no-eta';
+    patch.safe = null;
+    patch.mapurl = 'outdated';
     patch.announce('patched', 'high', null);
     await until('update map URL', () => c.statusText() === 'Status: Update needed' && c.canEnable());
     c.enableMap();
     await until('applied', () => patch.count('apply') === 1 && !patch.busy);
     await until('current', () => c.statusText() === 'Status: Patched' && !c.canEnable());
-    /* A build without the edit, and one where it is stock, are current. */
-    for (const m of [null, 'off']) {
+    /* The map alone, a build without the edits, and one where they are stock, are current. */
+    for (const m of ['map', null, 'off']) {
         patch.mapurl = m;
         patch.announce('patched', 'high', null);
         await until('current with ' + m, () => c.patchStatus.mapurl === m && c.statusText() === 'Status: Patched' && !c.canEnable());
@@ -708,7 +765,7 @@ test('CarPlay\'s Patch button only for original, unknown or outdated; CarPlay\'s
     c.open();
     await until('original', () => c.statusText() === 'Status: Not patched');
     assert.deepStrictEqual([c.canEnable(), c.canDisable()], [true, false], 'original');
-    patch._broadcast({ ev: 'status', state: 'patched', panel: 'high', mode: 'avb', res: SIZE, safe: SAFE });
+    patch._broadcast({ ev: 'status', state: 'patched', panel: 'high', mode: 'avb', res: SIZE, safe: null });
     await until('patched', () => c.statusText() === 'Status: Patched' && c.mapText() === 'Cluster map: Waiting for the phone');
     assert.deepStrictEqual([c.canEnable(), c.canDisable()], [false, true], 'patched');
     patch._broadcast({ ev: 'status', state: 'patched', panel: 'mid', mode: 'avb', res: null, safe: null });
@@ -750,7 +807,12 @@ test('a conflict the install left alone is shown; CarPlay\'s Patch button stays 
         ['not supported on this car (KI_KOMBI_VARIANT 0: no cluster display is coded)', 'Status: Not supported — no cluster display'],
         ['not supported on this cluster (KI_KOMBI_VARIANT 4; the map is made for KI_KOMBI_VARIANT 7)', 'Status: Not supported — this cluster'],
         ['built in on this cluster (KI_KOMBI_VARIANT 9: CarPlay and Android Auto stream the cluster map themselves)', 'Status: Built in'],
-        ['built in on this cluster (KI_KOMBI_VARIANT 10: CarPlay and Android Auto stream the cluster map themselves)', 'Status: Built in']]) {
+        ['built in on this cluster (KI_KOMBI_VARIANT 10: CarPlay and Android Auto stream the cluster map themselves)', 'Status: Built in'],
+        ['not supported on this car (kombi nicht_aktiv: no cluster display is coded)', 'Status: Not supported — no cluster display'],
+        ['not supported on this cluster (kombi high_35up; the map is made for high_4_1)', 'Status: Not supported — this cluster'],
+        ['not supported on this cluster (kombi unexpected; the map is made for high_4_1)', 'Status: Not supported — this cluster'],
+        ['built in on this cluster (kombi ic_box_high: CarPlay and Android Auto stream the cluster map themselves)', 'Status: Built in'],
+        ['built in on this cluster (kombi ic_box_mid: CarPlay and Android Auto stream the cluster map themselves)', 'Status: Built in']]) {
         for (const state of ['unknown', 'original', 'patched']) {
             patch.conflict = conflict;
             patch.announce(state, state === 'patched' ? 'high' : null, null);
@@ -766,6 +828,24 @@ test('a conflict the install left alone is shown; CarPlay\'s Patch button stays 
     patch.conflict = 'in-memory plan unusable: variant: slot 4 is not OTHER';
     patch.announce('unknown', null, null);
     await until('unusable plan', () => c.statusText() === 'Status: Failed — press Patch to try again' && c.canEnable());
+    c.close();
+});
+
+test('head-unit software without vsomeip 3: not supported in both sections, no Patch', async (render, patch) => {
+    const NOT = 'not supported on this car (head unit: software without vsomeip 3 is not supported (no libvsomeip3.so.3))';
+    render.hide = null;
+    render.guideDisabled = 1;
+    render.hud = null;
+    const c = control();
+    c.open();
+    await until('connected', () => c.aa() && c.connectedRender());
+    render.announce('unsupported', NOT);
+    patch.conflict = NOT;
+    patch.aa = { state: 'original', density: 180, densities: [150, 400, 10], conflict: NOT };
+    patch.announce('original', null, null);
+    await until('not supported', () => c.statusText() === 'Status: Not supported on this head unit' && c.aaStatusText() === 'Status: Not supported on this head unit');
+    assert.deepStrictEqual([c.canEnable(), c.canDisable(), c.canEnableAa(), c.canDisableAa()], [false, false, false, false]);
+    assert.strictEqual(c.mapText(), 'Cluster map: Off');
     c.close();
 });
 
@@ -789,7 +869,7 @@ test('a head unit that refuses the tool: not supported in both sections, also pa
     /* A patch still on disk until boot recovery restores it: still not
      * supported, Remove patch offered, the map unavailable. */
     patch.res = SIZE;
-    patch.safe = SAFE;
+    patch.safe = null;
     patch.aa = { state: 'patched', dpi: 180, diskCard: 'shown', density: 180, densities: D, conflict: NOT };
     patch.announce('patched', 'high', null);
     await until('patched, not supported', () => c.mapText() === 'Cluster map: Unavailable');
@@ -885,7 +965,7 @@ test('no restart button when carplay restarts at once (never deferred)', async (
     await until('connected', () => c.connectedPatch());
     /* An apply that restarts carplay reports carplay "restarted", never
      * "deferred": the restart is not needed. */
-    patch._broadcast({ ev: 'status', state: 'patched', panel: 'high', mode: 'avb', res: SIZE, safe: SAFE, carplay: 'restarted' });
+    patch._broadcast({ ev: 'status', state: 'patched', panel: 'high', mode: 'avb', res: SIZE, safe: null, carplay: 'restarted' });
     await until('patched', () => c.statusText() === 'Status: Patched' && c.mapText() === 'Cluster map: Waiting for the phone');
     assert.strictEqual(c.restartNeeded(), false);
     c.requestRestart();
@@ -927,6 +1007,10 @@ test('Android Auto: its line per state; Patch, Remove patch and zoom only where 
         [{ state: 'original', density: 180, conflict: 'not supported on this cluster (KI_KOMBI_VARIANT 11; the map is made for KI_KOMBI_VARIANT 7)' }, 'Status: Not supported — this cluster', [false, false, false, false]],
         [{ state: 'original', density: 180, conflict: 'built in on this cluster (KI_KOMBI_VARIANT 9: CarPlay and Android Auto stream the cluster map themselves)' }, 'Status: Built in', [false, false, false, false]],
         [{ state: 'original', density: 180, conflict: 'built in on this cluster (KI_KOMBI_VARIANT 10: CarPlay and Android Auto stream the cluster map themselves)' }, 'Status: Built in', [false, false, false, false]],
+        [{ state: 'original', density: 180, conflict: 'not supported on this car (kombi nicht_aktiv: no cluster display is coded)' }, 'Status: Not supported — no cluster display', [false, false, false, false]],
+        [{ state: 'original', density: 180, conflict: 'not supported on this cluster (kombi high_35up; the map is made for high_4_1)' }, 'Status: Not supported — this cluster', [false, false, false, false]],
+        [{ state: 'original', density: 180, conflict: 'built in on this cluster (kombi ic_box_mid: CarPlay and Android Auto stream the cluster map themselves)' }, 'Status: Built in', [false, false, false, false]],
+        [{ state: 'original', density: 180, conflict: 'not supported on this car (head unit: software without vsomeip 3 is not supported (no libvsomeip3.so.3))' }, 'Status: Not supported on this head unit', [false, false, false, false]],
         [{ state: 'patched', dpi: 180, diskCard: 'shown', density: 180, densities: D, removable: true, conflict: 'not supported on this cluster (KI_KOMBI_VARIANT 4; the map is made for KI_KOMBI_VARIANT 7)' },
             'Status: Not supported — this cluster', [false, true, false, false]],
         [{ state: 'unknown', density: 180, densities: D, conflict: 'in-memory plan unusable: readystart: not located' }, 'Status: Failed — press Patch to try again', [true, true, false, false]],
@@ -1180,7 +1264,7 @@ test('patchd 0.8.0: an Android Auto refusal and failure, the bare busy of its re
     await until('connected', () => c.aa());
     const D = [150, 400, 10];
     const on = { state: 'patched', dpi: 180, diskCard: 'shown', density: 180, densities: D };
-    const old = (extra) => Object.assign({ ev: 'status', state: 'patched', panel: 'high', mode: 'avb', res: SIZE, safe: SAFE }, extra);
+    const old = (extra) => Object.assign({ ev: 'status', state: 'patched', panel: 'high', mode: 'avb', res: SIZE, safe: null }, extra);
     patch._broadcast(old({ aa: on }));
     await until('on', () => c.aaStatusText() === 'Status: Patched' && c.canZoom(-10));
     /* turned away, as 0.8.0 does: an error or busy Android Auto status with
@@ -1273,7 +1357,7 @@ test('a pending Android Auto change alone offers the restart; CarPlay\'s line is
     assert.strictEqual(c.restartNeeded(), false);
     patch.aa = { state: 'unknown', pending: 'apply', aapd: 'deferred', density: 180 };
     patch.res = SIZE;
-    patch.safe = SAFE;
+    patch.safe = null;
     patch.announce('patched', 'high', null);
     await until('restart needed', () => c.restartNeeded());
     assert.strictEqual(c.statusText(), 'Status: Patched', 'CarPlay has nothing pending');
@@ -1307,6 +1391,17 @@ test('CarPlay Wi-Fi: the band patchd knows, the line to turn the iPhone\'s Wi-Fi
     await until('patchd gone', () => !c.connectedPatch());
     assert.deepStrictEqual([c.wifiBand(), c.wifiText(), c.wifiHint()], [null, '', ''], 'patchd gone: no band');
     c.close();
+});
+
+test('the turn card example: its end timer cleared when the page closes', async (render, patch) => {
+    const c = control();
+    c.open();
+    await until('the card at the top', () => c.canShowTurnCardExample());
+    c.showTurnCardExample();
+    await until('the example sent', () => (render.maneuvers || []).length === 1);
+    assert(c._turnCardExample, 'its end timed');
+    c.close();
+    assert.strictEqual(c._turnCardExample, null, 'its end timer cleared');
 });
 
 test('CarPlay Wi-Fi from a patchd before it: none', async (render, patch) => {

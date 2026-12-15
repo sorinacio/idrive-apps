@@ -22,8 +22,8 @@
  * - updates go on the frame clock's grid (frame_clock.h) and within the
  *   service's one byte budget (upload_pacer.h), shared by every layer;
  * - only the newest frame waits: a frame not yet written is replaced by each
- *   newer one, so the picture skips ahead and memory stays four atlases, a
- *   rectangle scratch and, with packed blocks, the packing;
+ *   newer one, so the picture skips ahead. Maps also keep the last upload
+ *   of each packed bank for comparison (map_upload.h);
  * - setData and the flush are checked: on a refusal the newest frame stays
  *   pending and the next write is whole.
  *
@@ -58,7 +58,10 @@
 #ifndef CRS_VIDEO_LAYER_H
 #define CRS_VIDEO_LAYER_H
 
+#include <memory>
+
 #include "layer.h"
+#include "map_upload.h"
 #include "occlusion.h"
 
 namespace crs {
@@ -77,6 +80,7 @@ struct VideoParams {
     /* Its target on screen again (on_screen_again): a frame that came before
      * waits up to this long for a newer one before it is written (0: none). */
     int fresh_ms = 0;
+    bool map_updates = false;
 };
 
 /* A host's edge (PROTOCOL.md "host"): the picture's rows kEdgeInset in
@@ -86,29 +90,17 @@ struct VideoParams {
  * dim) (dim 0: not); the picture's own rows fade into them over fade px
  * inside the rect. top and bottom 0: none. */
 struct VideoEdge {
-    static const uint32_t kFeather = 52;   /* a mask's feather by default, px */
     uint32_t top = 0, bottom = 0, fade = 0, dim = 0, blur = 0;
-    /* The host's mask: 1 fades the picture out along the cluster's dials
-     * (kMaskAtlasFragmentShader) over feather px (28 to 160); 0: none. The
-     * picture is drawn by the mask's effects in place of its own. */
-    uint32_t mask = 0, feather = kFeather;
     bool on() const { return top || bottom; }
-    bool masked() const { return mask != 0; }
-    /* an edge, a mask or both */
-    bool any() const { return on() || masked(); }
     bool operator==(const VideoEdge &o) const
     {
-        return top == o.top && bottom == o.bottom && fade == o.fade && dim == o.dim && blur == o.blur &&
-               mask == o.mask && feather == o.feather;
+        return top == o.top && bottom == o.bottom && fade == o.fade && dim == o.dim && blur == o.blur;
     }
     bool operator!=(const VideoEdge &o) const { return !(*this == o); }
 };
 /* The edge quads' effects: the atlas's colour and the packed blocks'. */
 extern const char *const kEdgeAtlasFragmentShader;
-extern const char *const kEdgeBlockFragmentShader;
-/* The mask's effects: the atlas's picture and the packed blocks', faded. */
-extern const char *const kMaskAtlasFragmentShader;
-extern const char *const kMaskBlockFragmentShader;
+std::string edge_block_shader(bool indexed);
 
 class VideoLayer : public Layer {
 public:
@@ -122,15 +114,17 @@ public:
     static const size_t kPackedRects = 64;
 
     VideoLayer(uint32_t id, int target, uint64_t seq, crk::UploadPacer &pacer, int atlas_effect, int block_effect,
-               const VideoParams &p, int64_t now_ms);
+               const VideoParams &p, int64_t now_ms, bool dictionary = false);
     LayerKind layer_kind() const override { return LayerKind::Video; }
     const char *kind() const override { return "video"; }
     static const char *size_error(uint32_t w, uint32_t h);
     size_t frame_bytes() const { return atlas_bytes_; }
 
     /* A frame's atlas, frame_bytes() long; its levels are rounded on the
-     * way in. Replaces a frame not yet written. */
-    void offer(const uint8_t *atlas, int64_t now_ms);
+     * way in. With a shared slot the mapping stays live until the frame
+     * is copied for use or superseded. */
+    void offer(const uint8_t *atlas, int64_t now_ms, std::shared_ptr<uint32_t> slot = {});
+    ~VideoLayer() override { release_slot(); }
     /* A frame that is the last one offered again, byte for byte: staged,
      * counted and kept live as that frame would be, with nothing to copy and
      * no plan to make unless tiles are due to settle. */
@@ -157,6 +151,7 @@ public:
     bool fades() const override { return true; }
 
     const VideoParams &video() const { return p_; }
+    bool dictionary() const { return dictionary_; }
 
     /* Another client's layer asks for this one's bandwidth (PROTOCOL.md
      * "Bandwidth for a layer"): updates at most cap a second while cap is
@@ -169,13 +164,8 @@ public:
     /* Its edge (none by default), within its target (the caller clamps
      * it), drawn by these effects of the edge shaders above: two quads a
      * kind, over the picture, shown with the atlas or the packed one. True
-     * when it changed. A turned layer's edge is drawn unturned. Its mask,
-     * by mask_atlas and mask_block (both, or the picture is drawn
-     * unmasked): the picture's quads are made again with them when the
-     * mask turns on or off, and only their uniforms change otherwise. */
-    bool set_edge(const VideoEdge &e, int atlas_effect, int block_effect, int mask_atlas = 0, int mask_block = 0);
-    /* Its quads drawn faded by a mask now. */
-    bool masked() const { return masked_quads_; }
+     * when it changed. A turned layer's edge is drawn unturned. */
+    bool set_edge(const VideoEdge &e, int atlas_effect, int block_effect);
     const VideoEdge &edge() const { return edge_; }
     static const uint32_t kEdgeInset = 2;
 
@@ -260,7 +250,7 @@ protected:
     bool blocks_shown_ = false, opaque_ = false;
 
 private:
-    enum class Kind { None, Exact, Blocks };
+    enum class Kind { None, Exact, Blocks, Refining };
     /* A write staged into the scene, awaiting the flush's outcome. */
     struct Staged {
         Kind kind = Kind::None;
@@ -294,7 +284,12 @@ private:
      * the buffer holds, the reference the next frame is diffed against, and
      * outlives the scene so the next one starts from it. */
     std::vector<uint8_t> front_, shown_, rect_scratch_;
+    std::shared_ptr<uint32_t> slot_;
+    const uint8_t *shared_frame_ = nullptr;
+    void release_slot();
+    void take_slot();
     bool front_pending_ = false;
+    bool packed_front_ = false;   /* the last packed picture still lives in front_ */
     /* repeated_: front_ waits as a repeat of the picture last staged.
      * front_stale_: a whole write swapped the newest frame into shown_. */
     bool repeated_ = false, front_stale_ = false;
@@ -312,16 +307,13 @@ private:
     Rect edge_at_;                               /* the rect they were made for */
     void make_edge_quads();
     void drop_edge_quads();
-    int mask_fx_[2] = {0, 0};      /* kMaskAtlasFragmentShader, kMaskBlockFragmentShader */
-    bool masked_quads_ = false;    /* the picture's quads were made with them */
-    bool mask_on() const { return edge_.masked() && mask_fx_[0] && mask_fx_[1]; }
-    bool mask_uniforms_of(int quad);
-    void mask_uniforms();
-    void remake_picture_quads();
     /* parked_: a failed exact write left the atlas unlike any frame; the
      * target holds its flushes until the next whole write. first_: the
      * scene's first write is still to go. source_: drawn by the composite. */
     bool buffer_stale_ = false, parked_ = false, first_ = false, source_ = false;
+    bool dictionary_;
+    MapUpload map_;
+    bool map_banks() const { return p_.map_updates && p_.w == 1088 && p_.h == 480; }
     std::vector<uint8_t> block_src_, packed_;
     std::vector<uint8_t> block_mask_, block_scratch_;   /* always_packed's blocks to write, packed */
     std::vector<crk::PixelRect> packed_out_;
@@ -338,6 +330,8 @@ private:
     uint32_t held_n_ = 0;
     uint64_t hidden_tiles_ = 0, uncovers_ = 0, forced_ = 0;
     int64_t refine_due_ms_ = -1;
+    int64_t spacing_due_ms_ = -1;
+    uint32_t refined_rows_ = 0;   /* committed prefix of the hidden atlas for this picture */
     Staged staged_;
 
     uint64_t age_ms_ = 0;   /* the sent frames' ages at their flush, summed */

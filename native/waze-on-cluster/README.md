@@ -23,10 +23,12 @@ a video pipeline:
 1. **Ungate the second display.** A patch of carplay, applied in its
    memory at start while `/usr/bin/carplay` stays as it ships, makes `KI_KOMBI_VARIANT` 7 resolve to a supported
    cluster variant, makes CarPlay start the cluster stream itself, and
-   advertises the size the map is shown at ([patch/PATCH.md](patch/PATCH.md)).
-   Another, applied in aapd's memory while `/usr/bin/aapd` and
-   `/etc/aapd.conf` stay as they ship, does the same for Android Auto
-   (PATCH.md "Android Auto"). Each is applied only where it is supported,
+   advertises the size the map is shown at, and asks the phone for at most
+   30 frames a second, the most the map is updated, to save the Wi-Fi it
+   shares with the phone's audio
+   ([patch/PATCH.md](patch/PATCH.md)). Another, applied in aapd's memory
+   while `/usr/bin/aapd` and `/etc/aapd.conf` stay as they ship, does the
+   same for Android Auto (PATCH.md "Android Auto"). Each is applied only where it is supported,
    and each on its own.
 2. **Capture.** The phone sends the stream as RTP to the stock media-bus sink,
    AVB stream `media_transport.avb_streaming.15`; the render joins it as an
@@ -45,7 +47,9 @@ The Store installs it with the app `robertn_waze_cluster`; it requires
 `cluster-render` and `mgu-deploy` (`component.json`, `"requires"`).
 
 **Install.** The deploy tool runs `patchd.js activate` as root. On a car
-coded `KI_KOMBI_VARIANT` 7, or whose coding cannot be read (planned as 7),
+coded `KI_KOMBI_VARIANT` 7 (`high_4_1`, as the firmware's
+`/run/variant/kombi` names it), or whose coding cannot be read (planned as
+7),
 with any carplay build whose edit sites the
 patcher finds and verifies, it plans the patch in memory and arms
 CarPlay's next start, on trial until it has run healthy on that car (see
@@ -141,6 +145,127 @@ take `fresh_ms`, only a map its host hides counts as not seen.
 the cluster is hidden (cluster-render README, "Guide hold"). The app's
 **Hide BMW's turn box** checkbox turns that off and on at once.
 
+**Turn card.** The next manoeuvre (an arrow, the distance and the road),
+the arrival time and the time left as an image layer over the cluster map
+(`src/turn_card.h`): at the top of the map, on two lines (the default);
+below the phone's position arrow and the street name it writes there,
+compact (all on one line); or none. It shows and hides with the map, on
+the map slot only (not while hosted, not on the HUD). The app's **Turn
+card** sets where, kept in `turn_card_state_file`. Where the carplay
+build allows it, CarPlay's patch asks the phone for the map alone, so the phone draws no turn card or arrival
+time of its own there, and centres its car arrow in a narrow safe area
+down the middle of the map, where every navigation app then puts it
+(PATCH.md, Edit 4 "Safe area" and Edit 6). The arrows follow BMW's own: a
+heavy white way to go, the roads not taken (a fork's other branch, the
+motorway left, a roundabout's ring) grey. The text is antialiased Roboto drawn ahead of time
+(`src/card_font.h`, `tools/card_font.py`; Apache License 2.0,
+`LICENSES/Apache-2.0.txt`), with Latin, Greek and Cyrillic letters. A road
+name in another script takes its letters from that script's pack in
+`fonts/`, drawn ahead of time from Noto (`src/card_pack.h`; SIL Open Font
+License 1.1, `LICENSES/OFL-1.1.txt`):
+
+| Pack | Letters | Size |
+|---|---|---|
+| `card-ko.font` | Korean: KS X 1001's 2,350 Hangul syllables | 345 KB |
+| `card-ja.font` | Japanese: kana and JIS X 0208's 6,355 kanji | 1.1 MB |
+| `card-zh-hans.font` | Simplified Chinese: GB 2312's 6,763 hanzi | 1.1 MB |
+| `card-zh-hant.font` | Traditional Chinese: Big5's 5,401 level 1 hanzi | 920 KB |
+| `card-he.font` | Hebrew | 2 KB |
+| `card-ar.font` | Arabic, Persian and Urdu letters | 19 KB |
+| `card-th.font` | Thai | 5 KB |
+| `card-ka.font`, `card-hy.font` | Georgian, Armenian | 4 KB, 6 KB |
+
+A pack is mapped, read-only, the first time a road name has a letter of
+its script, and only the parts of it drawn are read from the file; road
+names in Latin, Greek and Cyrillic open none. A line's CJK letters come
+from the Japanese pack where it has kana, otherwise from the first pack,
+in the order of the region the last line that told one apart was in,
+Simplified then Traditional Chinese then Japanese, that has them all.
+Arabic letters are joined, a Hebrew or Arabic line is shown right to left
+with its numbers left to right, and Thai tone marks over a vowel are
+raised. Scripts that need a shaping engine (Devanagari and the other Indic
+scripts, Khmer, Myanmar, Lao) are not drawn. A letter none of the fonts
+has is a `?`, and a line that does not fit ends in an ellipsis.
+`make build/host/turn_card_preview` writes every kind of card as one
+picture, `scripts` the road names in each pack's script.
+
+What it shows is the phone's own next manoeuvre, whatever the cluster's
+central display area is set to, while the patch's hooks report it
+(`guidance_socket`, `src/guidance_hook.h`): with CarPlay or Android Auto
+patched in memory, `libwocpatch.so` passes on, in carplay, the iAP2 route
+guidance as the phone sends it (the current list of manoeuvres, each with
+its type, road, distance, side of the road and a roundabout's exit angle)
+and, in aapd, the list of events it sends the navigation (ProjectedModeGuiding
+0xFB35), each as one datagram to that socket, carplay's only once its
+values check (PATCH.md "The phone's guidance"). The card shows the first manoeuvre: CarPlay's with the distance
+to it as the phone shows it, Android Auto's with its event's distance; the
+whole list is kept. CarPlay's manoeuvre types are drawn as carplay converts
+them for the navigation: turns, slight and sharp turns, U-turns over the
+side traffic keeps to, keep left or right, an off-ramp as an exit to its
+side, a roundabout by its exit angle where traffic keeps right, the
+destination ahead or on a side; a ferry, a motorway entry or a change of
+motorway get the plain mark. The card follows the hook of the phone whose
+guidance the navigation shows (guidingProvider names CarPlay or Android
+Auto), and only then. A hook reports until its program ends or its
+phone says no route is set (CarPlay's routeGuidanceState no route or
+arrived, Android Auto's guidance state inactive); the log has each change of
+where the card's manoeuvre comes from.
+
+Otherwise (no hook reporting, among them a carplay whose session or route
+guidance the hook does not recognise, the car's own navigation, a
+navigation app that sends CarPlay no route guidance) the card shows the BMW navigation's
+next manoeuvre as the cluster's route
+box has it, CarPlay's guidance included (`guidance = 1`): the tool reads
+GuidanceEventList (SOME/IP 0xFB1B, event 0x8002) as uid 5000, the way the
+HMI does, and only reads (`src/guidance_link.h`, `src/route_box.h`). Each
+of its events is a kind (a turn, a fork, a roundabout, the destination, an
+empty slot) and a direction: a turn's straight on, left, slight, sharp,
+right or U-turn, a fork's keep left or right, a roundabout's exit (its angle
+and number), the destination's side. Distances come in metres or
+kilometres. A kind not seen on a drive yet (a ferry, a motorway entry) gets
+a plain mark, with the distance and road still shown, and the log names its
+number once, never the road. The box empties now and then while the
+navigation guides (a route's start, a recalculation); the tool also reads
+whether it guides (Guidance 0xFB1A: guidanceState, event 0x8002, for BMW's
+own route, and guidingProvider, event 0x8015, for CarPlay's or Android
+Auto's), and while it does the card keeps an instruction with no distance
+(the way out) through those spells and one with a distance for 2.5 s
+(`src/guided_card.h`). The arrival time, `HH:MM` in bold, over the time
+left (`12 min`, `1 h 05`) in a segment of its own after a thin divider at
+the card's right end (on the compact card the time left only where the
+road still fits), is the destination's as the navigation has it
+(Guidance's finalDestinationInfo, event 0x8005, `src/arrival.h`). Nothing
+in it says whether its hour is the car's (CarPlay's is UTC until the phone
+sends its time zone), so the card checks each payload, as it comes, against
+the car's own clock (KombiIF's statusShowTimeDate) plus the time left, and
+keeps the outcome until the next one: within 2 min, it shows
+it; off by a time zone's whole quarter hours, it shows the car's clock plus
+the time left; otherwise, or while the car's clock is not known, no
+segment. The log has the event's length and the 26 bytes the card reads, in
+hex (not the destination's position after them), and each change of the
+check's outcome. The tool loads the unit's libvsomeip3 at run time, once
+the card is on, so it starts on head-unit software without vsomeip 3 too.
+The cluster's central display area (CAR › Settings › Displays › Instrument
+cluster) decides whether there is a route box to read: set to Off or
+Assisted Driving View, the navigation gives the card no manoeuvres. The
+tool reads that setting (KombiIF's statusConfigurationKombi5, event 0x8037,
+`src/cluster_nav_view.h`; the log has the first payload and each change),
+and while the card is on, its map shows on the cluster, the navigation
+guides and the card follows the route box (no hook reports), the status
+line names it:
+`"turn_card_blocked":"off"` or `"assisted_driving_view"`. The view the
+cluster switches to by itself while driver assistance is active is not part
+of that setting, and the status line does not name it.
+Without a saved choice the card is at the top over CarPlay's map and off
+over Android Auto's, which draws a turn card of its own: the map is the
+phone's whose guidance the navigation shows (guidingProvider), or while
+none does, Android Auto's while its stream is the one Android Auto is
+asked for (1280x720 by default; the map size file's `aa_stream`, "Map size
+and upload") and CarPlay's alternate screen is not connected. While the
+app sends a manoeuvre (its **Show an example**), the card shows the app's until the
+app sends `none`, or for 12 s at most (`src/card_choice.h`): the app's own
+end does not come while its page is in the background.
+
 **Where the map shows.** The app's **Show on** sets the cluster, the HUD,
 both or neither (**Off**), at once. On the HUD the frames are scaled on the
 head unit to the size shown (**Size**, 30 % to 85 % of the HUD's width, or
@@ -151,6 +276,17 @@ HUD map steps aside while BMW's HUD lists and pop-ups show (never for route guid
 unless **Keep HUD map over BMW's pop-ups** is ticked. **Own settings for
 this driver** gives the driver profile in use its own copy of these
 settings.
+
+**BMW's own route.** While BMW's navigation guides a route of its own, the
+map is off on the cluster and the HUD, so they show BMW's map and route,
+and it comes back where **Show on** puts it once the route ends. The tool
+reads that from the navigation's Guidance service (0xFB1A): guidanceState
+active (2) with no phone named in guidingProvider (`src/guided_card.h`,
+`GuidedCard::bmw_route`). A CarPlay or Android Auto route the navigation
+shows never sets guidanceState: the navigation keeps a state of its own
+for a phone's guidance and names the phone in guidingProvider, so a
+phone's route never takes the map away. The app shows **Hidden while BMW
+navigation guides**. With `guidance = 0` the map stays.
 
 **Inside another app's scene.** An app that shows a scene file on a target
 with `layers` 1 can host the map there (cluster-render PROTOCOL.md
@@ -176,8 +312,9 @@ own slot.
 Settings are in `waze-on-cluster.conf` (documented inline), which each
 install writes anew. Besides it and the command line (the Android Auto
 crop, PATCH.md), the service reads only the app's saved choices
-(`/var/opt/waze-on-cluster/map.state.conf` and the turn-box setting) and
-the opt-in settings in `/var/opt/waze-on-cluster/features.conf`. On the
+(`/var/opt/waze-on-cluster/map.state.conf` and the turn-box setting),
+the opt-in settings in `/var/opt/waze-on-cluster/features.conf` and
+patchd's map size file ("Map size and upload"). On the
 cluster the map goes on its map slot, or into a hosting app's scene or theme.
 
 `/var/opt/waze-on-cluster/waze-on-cluster.local.conf`, which versions up to
@@ -186,8 +323,8 @@ names it at each start.
 
 ### Map size and upload
 
-cluster-render writes only the 64x64 tiles of a frame that changed. The
-upload budget is cluster-render's: set it with `upload_kb_per_s` in
+The map requests cluster-render's optional map updates on both the cluster
+and the HUD. Older renderers ignore the hint. Set the upload budget with `upload_kb_per_s` in
 `/var/opt/cluster-render/cluster-render.local.conf` (cluster-render README,
 "Upload budget").
 
@@ -196,9 +333,12 @@ panel. The patch advertises exactly that, so `tex_size` must equal it.
 `src_crop` takes part of a picture of one size and scales it to `tex_size`
 (Android Auto's 1280x720 stream has its map in the top 1280x564).
 `map_rect` draws the map stretched into a rect of the map slot.
-`target_fps` (30) caps the frame rate; `picture_fps` (0: every frame) makes
-at most that many pictures a second, which saves CPU when the phone sends
-more than the cluster takes (set it to `target_fps` then). While another
+Set `map_updates = 0` to use the ordinary video uploads and shaders on
+both displays. This leaves `pan_blocks` and `picture_fps` independent.
+`target_fps` (30) caps the frame rate. `picture_fps` defaults to
+30 conversions a second. Every frame is decoded, and a skipped last frame
+still gets its picture when the phone goes quiet. Set it to 0 to convert
+every frame. While another
 app's layer on the cluster asks for upload bandwidth (cluster-render's
 `others_fps`), the renderer writes the map at most at the rate it asks, 15
 a second at the least, and the pictures follow; when that app hides its
@@ -206,6 +346,37 @@ content or exits, both go back to these settings. Nothing is written to
 disk for it.
 `always_packed = 1` sends fewer bytes for the same map ("Experimental:
 hosted_vpp_scale and always_packed" below).
+
+An app can ask patchd for another map size at runtime (PATCH.md "Map size
+at runtime"); patchd writes the size in effect to its map size file.
+carplay's preload gives the phone's next CarPlay session that size (it
+ends a session running for it), whose stream is then that size, used
+whole. At each phone connection aapd's preload writes the one the session took
+to `map_size_file` (`/run/woc-preload/aapd.session`, PATCH.md "The
+session file"). The decoder reads that file again at each
+SPS, where the phone's stream starts, and crops a picture of Android
+Auto's stream size there (the file's `aa_stream`) by the file's crop, in
+place of `src_crop`; a picture of any other size (CarPlay's, the size
+asked for) is used whole. A file written during a stream is taken at the
+next SPS, never between two pictures of one stream. Neither the render nor
+the stream restarts for it: where the crop gives the stream another rect,
+the decoder starts again at that SPS, as for a stream of another size.
+Without a whole file (none yet, one cut short or that does not read) each
+stream takes `src_crop` as the render read it at its start, the conf's or
+the card-hidden crop patchd passes. The picture is still scaled to
+`tex_size`.
+
+The status line (`status.json`, and the app's control socket) says what
+the stream is: `"stream_size"` (its last SPS's), `"src_crop"` (the crop
+its pictures take, `""` while they are used whole) and, while it took its
+crop from the file, `"map_size_seq"`, `"map_size_owner"` (`null` for the
+default) and `"map_size"`, as the file had them at that SPS. An app sees
+the picture of the size it asked for once `map_size_owner` and `map_size`
+are its own and `stream_size` is the stream the phone was asked for:
+CarPlay's is that size, Android Auto's the file's `aa_stream`, cropped by
+`src_crop`. Android Auto's geometry is aapd's, given to the phone when its
+session began, which the render cannot see: at the same stream size, a
+session that began before the request still draws the geometry before it.
 
 ### Experimental: hosted_vpp_scale and always_packed
 
@@ -282,9 +453,16 @@ and reporting a problem"), or run as root on the unit
 `sh /var/opt/waze-on-cluster/current/collect-logs.sh [-o <folder>]`: it
 writes `woc-logs-<UTC date and time>.tar.gz` into the folder (`/tmp` by
 default) and prints its path. The archive holds both tools' logs, the kept
-journal, patchd's CarPlay and DLT lines and the DLT capture's own log
-(`patchd-logs.json`), the status files, the patchers' state and the head
-unit's restart records.
+journal, the samples of each second (`samples.log`), patchd's CarPlay, DLT
+and audio lines and the DLT capture's own log (`patchd-logs.json`), the
+status files, the patchers' state and the head unit's restart records.
+`kombi-net.txt` shows the head unit's link to the cluster (KOMBI), whose
+display service the map needs, as it is when you press Save logs:
+strongSwan's IPsec associations (`ipsec statusall`) and journal, the
+kernel's IPsec counters, the head unit's sockets to the cluster, vsomeipd's
+lines about services coming and going, and a ping of the cluster. Each
+command only reads and is stopped after 5 s; SPIs, long hex runs and hex
+dumps are left out. The cluster's fault codes are not read.
 `incidents.txt` lists the tools' `INCIDENT` lines (each time the map was
 lost), the boots and the time of the export, oldest first. Every file is
 scrubbed before it goes in: VINs, MAC addresses, IP addresses outside the
@@ -314,21 +492,67 @@ sources are left out.
   last 10 minutes not written yet, lines that repeat with other numbers
   kept only 3 times. It keeps 16 files, 2 MiB at most, and removes the
   oldest of a shutdown before the oldest of a failure.
+- The journal keeper samples once a second, in RAM only
+  (`/run/waze-on-cluster-journal/samples.log` and its rotations: 6 files
+  of 512 KiB, 3 MiB: the last hour or so), never
+  on the eMMC. Each line has the second's counts: the cluster stream's RTP
+  bytes, packets and frames, its largest frame, the oldest packet's wait
+  in the render's queue and its lost, unparseable and dropped packets
+  (`rtp=bytes/packets/frames max= wait= lost= bad= drop=`) and the
+  pictures given to the cluster's and the HUD's layers (`pic=`), then
+  cluster-render's upload (`up=bytes/frames holds=`), each group with the
+  ms its writer's counts span (`over=`: two of its seconds read in one show
+  as about 2000); each P2P interface's and wlan1's
+  received and sent bytes, and errors (`e`) and drops (`d`) when there are
+  any (`net=`); and the CPU time and run-queue wait in ms of carplay, aapd,
+  the AVB stream handler, the ALSA routing adapter and the tool's own
+  processes, by name and PID, then of each of their threads that ran or
+  waited 0.1 ms or more (`cpu=name/pid:cpu/wait[tid:cpu/wait …]`, from
+  `schedstat`; `?` when its threads cannot be read). Lines with
+  `#` say what changed: a process found or gone (a new PID is a restart),
+  a thread's name and scheduling policy and priority, an interface that
+  appears or goes and its carrier changes, the interface CarPlay's and
+  Android Auto's connections use, the CarPlay Wi-Fi band and frequency
+  patchd reads, the map's state, host and HUD, and each source that cannot
+  be read, with why. Processes are looked for every 10 s.
+- While a wireless CarPlay or Android Auto session runs, patchd keeps the
+  DLT daemon's tracing on, which the daemon needs to take a reader, and
+  raises to INFO only the Cinemo contexts of the app in session (CarPlay's
+  `ACP` or Android Auto's `AAPD`, checked by the app's description, the
+  contexts by theirs); the default log level and every other context stay
+  as they are. A session runs while carplay or aapd holds an established
+  connection to another device whose address is on a P2P interface that is
+  up, or on the bridge the P2P groups are in while one of its P2P ports is
+  up and receives 128 B/s or more (as the Wi-Fi band keeps a session). A
+  restart of carplay or aapd is a new session: its contexts are raised
+  again. 25 s after the session ends, or when patchd stops, the
+  contexts and then the tracing mode go back as they were; one the daemon
+  will not take back is tried again, and the mode goes back regardless.
+  The follow is refused, with its reason in patchd's log, while another
+  DLT reader is open or the daemon's record of this lifecycle holds 400
+  lines, keeping room for **Start capture**; it is tried again at the next
+  session. Of the DLT lines of those two apps, Cinemo's CarPlay receiver's
+  and its audio output's lines about glitches, underruns, lost, late and
+  concealed packets and retransmissions, which Android Auto's player
+  shares, are kept in RAM (the newest 600) and go to Save logs as `audio`
+  in `patchd-logs.json`, with the daemon's time and the message's
+  timestamp. Tracing on writes nothing to the eMMC: the head unit's
+  `dlt.conf` sets no offline trace or log storage.
 - **Save logs** keeps at most 5 archives in `/var/opt/waze-on-cluster/saved`.
   The Logs page serves them to a phone on the car's Wi-Fi hotspot, at the
   address it shows, while the page is open and for 15 minutes after a save.
 
 ### Processes
 
-Each Node process costs the head unit about 10 MB of RAM, so the tool runs
-as few as it safely can:
+Each Node process costs the head unit tens of MB of RAM, so the tool runs
+as few as it safely can, and native code where it can:
 
 | Service | Runs | As |
 |---|---|---|
 | `waze-on-cluster` | the render (C++) | `hmi_5000` |
 | `waze-on-cluster-patchd` | the patches and settings (`patchd.js`) and the DLT capture (`dlt_capture.js`) | root |
-| `waze-on-cluster-recovery` | boot recovery's watcher (`recovery.js`) | root |
-| `waze-on-cluster-journal` | the journal keeper (`journal_keep.js`), from 10 s after boot | dynamic user |
+| `waze-on-cluster-recovery` | boot recovery's watcher (`woc-recovery`, Rust; `recovery.js` for each start's boot decision) | root |
+| `waze-on-cluster-journal` | the journal keeper and the samples (`woc-journal`, Rust), from 10 s after boot | dynamic user |
 | `waze-on-cluster-logs`, `-logs-fw` | Save logs, only while the Logs page needs them | dynamic user, root |
 
 The DLT capture runs inside patchd: both run as root, and a failure of the

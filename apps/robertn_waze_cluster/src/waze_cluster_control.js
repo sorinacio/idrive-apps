@@ -22,6 +22,11 @@
  *                   (idle's reason: why a live stream shows no map; hide_bmw_guidance 0|1,
  *                    absent from a tool before the switch; guide_disabled 1: the cluster
  *                    renderer keeps BMW's turn box shown whatever the switch)
+ *                   (bmw_route 1: only while BMW's own route guides and the map is off
+ *                    on the cluster and the HUD for it)
+ *                   (turn_card_blocked "off"|"assisted_driving_view": only while the
+ *                    turn card is on, its map shows on the cluster, the navigation guides and the cluster's
+ *                    Central display area setting keeps its manoeuvres away)
  *                   {"ev":"log"}, {"ev":"slots"}   ignored here
  *
  *   Patch daemon socket (PATCH_PATH; root helper, group tm_oap_app)
@@ -36,7 +41,9 @@
  *                        "busy"|"error","panel":"high"|"mid"|null,"mode","res","safe",
  *                        "carplay","reason","pending","conflict","recovered","busy","restart","aa","wifi"}
  *                       res "WxH" and safe "WxH+X+Y": the advertised size and
- *                       its safe area (a daemon before the safe area omits safe)
+ *                       its safe area, safe null while it is the default the
+ *                       daemon plans for that build (a daemon before the safe
+ *                       area omits safe)
  *                       carplay "deferred": the patch is written but takes effect
  *                       only at the next head-unit start (a restart is needed)
  *                       pending "apply" | "revert": which change waits for it
@@ -74,7 +81,7 @@
  * whenever the CarPlay stream flows, and takes it down when the stream stops,
  * whether or not this app is open; its status says which. CarPlay's Patch button applies
  * the one patch configuration (high panel, the resolution SIZE the render
- * displays with its guidance safe area SAFE, the stock media-bus sink), and
+ * displays with the daemon's default safe area, the stock media-bus sink), and
  * Remove patch reverts it, which is what turns the map off. Installing the tool
  * writes the same patch, which takes effect at the next head-unit start. The
  * patch daemon is a new root service that may not be running until then, so
@@ -87,7 +94,6 @@ const EventEmitter = require('events');
 const fs = require('fs');
 const net = require('net');
 const { t } = require('./i18n.js');
-const { statusText } = require('./fullview.js');
 
 const RENDER_PATH = '/dev/shm/waze-on-cluster/ctl.sock';
 const PATCH_PATH = '/dev/shm/waze-on-cluster/patch.sock';
@@ -97,14 +103,15 @@ const BOOT_ID_PATH = '/proc/sys/kernel/random/boot_id';
 const RETRY_MS = 1000;
 /* One Zoom in or Zoom out press, in dpi: the densities' own step. */
 const ZOOM_STEP = 10;
+/* The turn card over the map: where the render draws it, in the order the
+ * app's button steps through, and how long the example stays. */
+const TURN_CARD_MODES = ['off', 'bottom', 'top'];
+const TURN_CARD_EXAMPLE_MS = 10000;
 /* Why a restart failed, by patchd's code (English keys of src/i18n.js). */
 const RESTART_FAILED = { refused: 'not accepted', stayed: 'the head unit stayed on', error: 'command failed' };
 
 /* The native central-map slot's size, which the patch advertises to the phone. */
 const SIZE = '1088x480';
-/* The safe area CarPlay's Patch button writes: where the phone keeps its guidance UI,
- * inside the part of the map the gauges leave visible. */
-const SAFE = '504x368+286+72';
 /* The HUD map's size: HUD_STEP_PCT steps from HUD_MIN_PCT to HUD_MAX_PCT (85 %, the widest the HUD shows
  * whole), HUD_SIZE_STEPS of them. Standard (0) counts as HUD_STANDARD_PCT, about what the fitted box is. */
 const HUD_MIN_PCT = 30, HUD_MAX_PCT = 85, HUD_STEP_PCT = 5, HUD_STANDARD_PCT = 57;
@@ -115,8 +122,6 @@ const SHOWN_ON = ['cluster', 'hud', 'both', 'off'];
  * HUD and reports the offset as far as it went. An asked size or place shows until the render's status has it,
  * HUD_ASKED_MS has passed, the render reconnects or patchd fails to save the size; then the render's own. */
 const HUD_MOVE_PX = 10, HUD_MOVE_MAX = 400, HUD_ASKED_MS = 300;
-/* how long the full view's box shows what was asked before patchd's saved setting */
-const VIEW_ASKED_MS = 5000;
 /* how long a load waits for the render to show the stored settings */
 const STORED_MS = 1000;
 const MOVES = { left: [-1, 0], right: [1, 0], up: [0, -1], down: [0, 1] };
@@ -452,9 +457,7 @@ class WazeClusterControl extends EventEmitter {
                 return;
             }
             pairs.forEach(([r, msg]) => {
-                if (r) {   /* none for a setting only the app acts on (cluster_view) */
-                    this.render.send(r);
-                }
+                this.render.send(r);
                 this.writes++;
                 this._inFlight++;
                 this.patch.send('profile' in w ? Object.assign({}, msg, { profile: w.profile, own: w.own }) : msg);
@@ -534,6 +537,8 @@ class WazeClusterControl extends EventEmitter {
     /* Close both; the tools keep running. */
     close() {
         clearTimeout(this._askedPosTimer);
+        clearTimeout(this._turnCardExample);
+        this._turnCardExample = null;
         this._askedPos = null;
         this._stored = null;
         this._isOpen = false;
@@ -646,6 +651,9 @@ class WazeClusterControl extends EventEmitter {
         }
         if (!on) {
             return t('Off');
+        }
+        if (this.renderStatus && this.renderStatus.bmw_route) {
+            return t('Hidden while BMW navigation guides');
         }
         if (this.hudDisabled()) {
             return t('Disabled after errors');
@@ -783,54 +791,6 @@ class WazeClusterControl extends EventEmitter {
         }
     }
 
-    /* ---- the map on the whole cluster (fullview.js) ---- */
-    /* The app's full view, which follows patchd's cluster_view. */
-    setFullView(fv) {
-        this._fullView = fv;
-        this._askedView = null;
-        fv.on('change', () => {
-            if (this._askedView !== null && this._askedView === fv.setting()) {
-                this._askedView = null;
-            }
-            this.emit('change');
-        });
-    }
-    /* True while the map shows on the whole cluster as asked (or asked
-     * now), false while not; null while the page loads the driver
-     * profile's settings or there is no full view. */
-    clusterView() {
-        if (!this._fullView || this._loading()) {
-            return null;
-        }
-        return this._askedView !== null ? this._askedView : this._fullView.setting();
-    }
-    /* With patchd and the map on the cluster. */
-    canSetClusterView() {
-        return this.connectedPatch() && this.clusterOn() !== false && this.clusterView() !== null && !this.busy();
-    }
-    /* Flips it: patchd saves it, and the full view follows the saved
-     * setting; the box shows what was asked until then (or VIEW_ASKED_MS). */
-    toggleClusterView() {
-        if (!this.canSetClusterView()) {
-            return;
-        }
-        const on = !this.clusterView();
-        this._askedView = on;
-        clearTimeout(this._askedViewTimer);
-        this._askedViewTimer = setTimeout(() => { this._askedView = null; this.emit('change'); }, VIEW_ASKED_MS);
-        this._write([[null, { cmd: 'cluster-view', on: on ? 1 : 0 }]]);
-        this.emit('change');
-    }
-    /* The line under the box while it is ticked (fullview.js statusText):
-     * where the map is, or why it is not on the whole cluster; '' while
-     * unticked. */
-    clusterViewText() {
-        if (this.clusterView() !== true) {
-            return '';
-        }
-        return statusText(this._fullView.status());
-    }
-
     hudPositionText() {
         const at = this.hudOffset();
         if (!at) {
@@ -937,6 +897,9 @@ class WazeClusterControl extends EventEmitter {
             return t('Unavailable');
         }
         const rs = this.renderStatus;
+        if (rs && rs.bmw_route) {
+            return t('Hidden while BMW navigation guides');
+        }
         switch (rs && rs.state) {
         case 'starting':
             return t('Starting…');
@@ -954,11 +917,68 @@ class WazeClusterControl extends EventEmitter {
     }
 
     /* A patch other than the one CarPlay's Patch button writes: another capture sink,
-     * panel, size or safe area, from an older app, or the cluster map URL without
-     * the arrival-time card. */
+     * panel or size, a safe area other than the daemon's default (which it reports as
+     * none), or the URLs the phone is asked for in a form an earlier release wrote. */
     _outdated(ps) {
         return !!((ps.mode && ps.mode !== 'avb') || (ps.panel && ps.panel !== 'high') ||
-            (ps.res && ps.res !== SIZE) || (ps.safe && ps.safe !== SAFE) || ps.mapurl === 'no-eta');
+            (ps.res && ps.res !== SIZE) || ps.safe || ps.mapurl === 'outdated');
+    }
+
+    /* ---- the turn card over the map ---- */
+    /* Where the render draws the turn card, as it last said: 'off',
+     * 'bottom' or 'top'; null while it has not (not connected, or a tool
+     * without the card). */
+    turnCard() {
+        const v = this.renderStatus && this.renderStatus.turn_card;
+        return TURN_CARD_MODES.indexOf(v) >= 0 ? v : null;
+    }
+
+    turnCardText() {
+        const names = { off: t('Off'), bottom: t('Below the arrow'), top: t('At the top') };
+        const mode = this.turnCard();
+        return t('Turn card: {0}', mode === null ? '\u2014' : names[mode]);
+    }
+
+    /* The line under the turn card's rows: the setting to change while one
+     * keeps the card's manoeuvres away (the tool's turn_card_blocked, "off"
+     * or "assisted_driving_view"); '' otherwise, and with a tool that does
+     * not report it. */
+    turnCardHint() {
+        const v = this.renderStatus && this.renderStatus.turn_card_blocked;
+        return v === 'off' || v === 'assisted_driving_view'
+            ? t('Instrument cluster › Central display area: Map view or Route preview') : '';
+    }
+
+    /* The card follows the map on the cluster. */
+    canSetTurnCard() {
+        return this.turnCard() !== null && this.clusterOn() !== false;
+    }
+
+    /* The next of off, below the arrow, at the top; the render's next
+     * status shows it. */
+    nextTurnCard() {
+        if (this.canSetTurnCard()) {
+            const next = TURN_CARD_MODES[(TURN_CARD_MODES.indexOf(this.turnCard()) + 1) % TURN_CARD_MODES.length];
+            this.render.send({ cmd: 'turn_card', mode: next });
+        }
+    }
+
+    canShowTurnCardExample() {
+        return this.canSetTurnCard() && this.turnCard() !== 'off';
+    }
+
+    /* An example manoeuvre on the card for TURN_CARD_EXAMPLE_MS, to see
+     * where it lands on the cluster. */
+    showTurnCardExample() {
+        if (!this.canShowTurnCardExample()) {
+            return;
+        }
+        this.render.send({ cmd: 'maneuver', kind: 'left', distance: '200 m', road: t('Example street') });
+        clearTimeout(this._turnCardExample);
+        this._turnCardExample = setTimeout(() => {
+            this._turnCardExample = null;
+            this.render.send({ cmd: 'maneuver', kind: 'none' });
+        }, TURN_CARD_EXAMPLE_MS);
     }
 
     /* ---- BMW's turn box ---- */
@@ -1359,7 +1379,7 @@ class WazeClusterControl extends EventEmitter {
             this._noteCardAsked(msg);
             this._wake();
             this.emit('change');
-        } else if (/^(cluster|hud|hud-size|hud-pos|hud-keep-shown|cluster-view)-reply$/.test(msg.ev)) {
+        } else if (/^(cluster|hud|hud-size|hud-pos|hud-keep-shown)-reply$/.test(msg.ev)) {
             if (!msg.ok) {
                 this._log.info(`patchd did not save the setting: ${msg.reason || 'refused'}`);
             }
@@ -1396,5 +1416,5 @@ class WazeClusterControl extends EventEmitter {
 module.exports = {
     WazeClusterControl, LineSocket,
     RENDER_PATH, PATCH_PATH, PENDING_PATH, AA_PENDING_PATH, BOOT_ID_PATH,
-    SIZE, SAFE, ZOOM_STEP, RESTART_FAILED, SHOWN_ON, HUD_SIZE_STEPS, renderCommands
+    SIZE, ZOOM_STEP, RESTART_FAILED, SHOWN_ON, HUD_SIZE_STEPS, renderCommands
 };

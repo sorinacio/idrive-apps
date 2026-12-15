@@ -49,7 +49,27 @@
  * preload, end to end (preload). A layer's others_fps holding another
  * client's video and releasing it (others_fps). Render state and samplers
  * (render_state_and_samplers). Canvases (canvases_over_socket). Eased curves
- * and part hierarchies (motion_over_socket). */
+ * and part hierarchies (motion_over_socket). The loss guard on a KOMBI that
+ * restarts 2 s after it shows an app's heavy layer: the heavy app alone
+ * quarantined, on its own, beside another app on another target or on the
+ * same one, with the boot hold, and let back by an ignition cycle; its
+ * target parked through its turn and shown during another app's, which is
+ * never struck; three apps, the heavy one's content late in its turn; a
+ * restart 2.8 s after the heavy layer shows, and one away 60 s; an app whose
+ * heavy layer comes after its turn's cap, ahead of waze; waze with only a
+ * hidden layer beside the heavy app; a suspend between the mapping and
+ * the loss, and one ending a quarantine; a drop
+ * long after the last mapping leaving every app connected; the HUD moved
+ * by hud_slot auto leaving a quarantined app's parked connection alone
+ * (loss_guard).
+ * Shader pacing: a burst of new shaders at once, then one every
+ * shader_pace_ms, again after the display service came back, an app with a
+ * burst's worth as without pacing, a burst counting once across targets
+ * being fetched, a parked target holding nothing back, a failed fetch
+ * (its scene kept or published again) bringing a burst at most at the
+ * next, a shown mesh's new parts and an exclusive
+ * layer waiting their turns, the exclusive one suspending nothing until
+ * shown, shared ones and pacing 0 at once (shader_pacing). */
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
@@ -66,7 +86,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <functional>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -524,6 +546,7 @@ static void kombi_restart(Rig &r)
 static void display_drops()
 {
     Rig r;
+    r.sc.loss_guard.window_ms = 0;   /* the loss guard: loss_guard() */
     hold_rig(r);
     cr::Client a("waze", r.path);
     Events ea;
@@ -566,6 +589,674 @@ static void display_drops()
     }
     ours = r.port.row(0x105, kGuide);
     ok("a service restart: the map and the hold shown", ea.target["map"] == "shown" && ours && ours->map_status == 1);
+}
+
+/* The loss guard. The heavy app's layers have z kHeavyZ: the fake KOMBI
+ * restarts kKombiMs after it shows one, and is away away_ms. */
+static const int32_t kHeavyZ = 77;
+static const int64_t kKombiMs = 2000;
+
+static bool heavy_shown(Rig &r)
+{
+    for (const Layer *l : r.svc->compositor().layers())
+        if (l->params.z == kHeavyZ && l->attached() && l->ready(r.now) &&
+            r.svc->slots().status(l->target()).state == TargetState::Shown)
+            return true;
+    return false;
+}
+
+static bool heavy_made(Rig &r)
+{
+    for (const Layer *l : r.svc->compositor().layers())
+        if (l->params.z == kHeavyZ)
+            return true;
+    return false;
+}
+
+/* Runs ms of the drive on the KOMBI above, up to max_losses restarts (0:
+ * any); the restarts it made. */
+static int64_t crash_ms = kKombiMs;   /* the KOMBI restarts this long after it shows a heavy layer */
+
+static int drive(Rig &r, int64_t ms, int64_t away_ms = 9000, int max_losses = 0,
+                 const std::function<void()> &each = nullptr)
+{
+    int losses = 0;
+    int64_t since = -1;
+    for (int64_t t = 0; t < ms && (!max_losses || losses < max_losses); t += 50) {
+        if (each)
+            each();
+        r.pump(50);
+        if (!r.port.up || !heavy_shown(r)) {
+            since = -1;
+            continue;
+        }
+        if (since < 0)
+            since = r.now;
+        if (r.now - since < crash_ms)
+            continue;
+        losses++;
+        since = -1;
+        r.port.watchdog();
+        r.port.set_up(false);
+        r.pump(away_ms, 50);
+        r.port.set_up(true);
+    }
+    return losses;
+}
+
+static uint32_t effect_on(cr::Client &c, const std::string &target, int32_t z)
+{
+    cr::LayerOptions lo;
+    lo.target = target;
+    lo.z = z;
+    lo.contend = true;
+    return c.effect(lo, cr::EffectOptions{"#version 100\nvoid main(){gl_FragColor=vec4(1.0);}", "", 0});
+}
+
+/* waze draws on map, heavy on heavy_target (map or panel), both started
+ * together, heavy connected first or second. */
+static void loss_guard_two_apps(const std::string &heavy_target, bool boot_hold, bool heavy_first = false,
+                                int64_t crash = kKombiMs, int64_t away = 9000)
+{
+    const std::string name = "two apps, heavy on " + heavy_target + (boot_hold ? ", boot hold" : "") +
+                             (heavy_first ? ", heavy first" : "") + ", restart " + std::to_string(crash) +
+                             " ms after it is shown, away " + std::to_string(away / 1000) + " s: ";
+    crash_ms = crash;
+    Rig r;
+    r.port.has_table = boot_hold;
+    cr::Client w("waze", r.path), h("heavy", r.path);
+    Events ew, eh;
+    ew.wire(w);
+    eh.wire(h);
+    std::vector<std::string> told;
+    h.on_quarantine = [&told](const std::string &why) { told.push_back(why); };
+    std::string waze_told;
+    w.on_quarantine = [&waze_told](const std::string &why) { waze_told += why; };
+    if (heavy_first)
+        r.clients = {&h, &w};
+    else
+        r.clients = {&w, &h};
+    r.pump(50);
+    effect_on(w, "map", 1);
+    effect_on(h, heavy_target, kHeavyZ);
+    const int losses = drive(r, 240000 + 6 * away, away);
+    const std::string st = r.svc->server().status_text(r.now);
+    ok((name + "the loop ends after 3 losses (" + std::to_string(losses) + ")").c_str(), losses == 3);
+    ok((name + "heavy quarantined and told why; its layers gone").c_str(),
+       !told.empty() && h.quarantine == told.back() && has(told.back(), "the display service went away") &&
+           !heavy_made(r) && has(st, "loss guard: heavy quarantined until the next ignition cycle"));
+    ok((name + "waze never struck nor told; the map shown").c_str(),
+       waze_told.empty() && w.quarantine.empty() && !has(st, "loss guard: waze") && ew.target["map"] == "shown" &&
+           r.svc->slots().status(0).state == TargetState::Shown);
+    ok((name + "every app let back").c_str(), !has(st, "one at a time"));
+
+    /* An ignition cycle: heavy back. */
+    r.port.watchdog();
+    r.port.set_up(false);
+    r.pump(200000, 1000);
+    r.port.set_up(true);
+    r.pump(1500, 50);
+    ok((name + "an ignition cycle lets heavy back").c_str(),
+       h.quarantine.empty() && heavy_made(r) && !has(r.svc->server().status_text(r.now), "loss guard: heavy"));
+    crash_ms = kKombiMs;
+}
+
+/* waze with only a hidden layer on the map (no phone yet) beside a heavy
+ * app there: waze is never a suspect of the map's mapping and never struck;
+ * its layer shown afterwards draws. */
+static void loss_guard_hidden_waze()
+{
+    Rig r;
+    cr::Client w("waze", r.path), h("heavy", r.path);
+    r.clients = {&w, &h};
+    r.pump(50);
+    cr::LayerOptions lo;
+    lo.target = "map";
+    lo.z = 1;
+    lo.visible = false;
+    lo.contend = true;
+    const uint32_t wl = w.effect(lo, cr::EffectOptions{"#version 100\nvoid main(){gl_FragColor=vec4(1.0);}", "", 0});
+    effect_on(h, "map", kHeavyZ);
+    const int losses = drive(r, 240000);
+    const std::string st = r.svc->server().status_text(r.now);
+    ok(("hidden waze: heavy quarantined, waze never struck (" + std::to_string(losses) + " losses)").c_str(),
+       has(st, "loss guard: heavy quarantined") && !has(st, "loss guard: waze") && w.quarantine.empty());
+    lo.visible = true;
+    w.set(wl, lo);
+    r.pump(3000);
+    ok("  its layer shown then: the map shown", r.svc->slots().status(0).state == TargetState::Shown);
+}
+
+/* Three apps: theme (first), late (its heavy layer 35 s after each connect,
+ * past its turn's 30 s cap) and waze, theme and waze drawing from 30 s:
+ * late's layer comes during waze's turn, and waze is never struck. */
+static void loss_guard_late_app()
+{
+    Rig r;
+    cr::Client t("theme", r.path), l("late", r.path), w("waze", r.path);
+    int64_t ready_at = -1;
+    uint32_t ref = 0;
+    l.on_ready = [&] {
+        if (ref)
+            l.drop(ref);   /* made again by the client: it comes late each time */
+        ref = 0;
+        ready_at = r.now;
+    };
+    r.clients = {&t, &l, &w};
+    r.pump(50);
+    const int64_t start = r.now;
+    bool others = false;
+    const int losses = drive(r, 600000, 9000, 0, [&] {
+        if (!others && r.now - start >= 30000) {
+            others = true;
+            effect_on(t, "hud", 2);
+            effect_on(w, "map", 1);
+        }
+        if (l.connected() && !ref && ready_at >= 0 && r.now - ready_at >= 35000)
+            ref = effect_on(l, "panel", kHeavyZ);
+    });
+    const std::string st = r.svc->server().status_text(r.now);
+    ok(("late heavy app ahead of waze: late quarantined, waze and theme never struck (" + std::to_string(losses) +
+        " losses)")
+           .c_str(),
+       has(st, "loss guard: late quarantined") && !has(st, "loss guard: waze") && !has(st, "loss guard: theme") &&
+           w.quarantine.empty() && t.quarantine.empty());
+}
+
+/* The head unit asleep 4 h between an app's mapping and the display
+ * service going away (CLOCK_BOOTTIME on, the loop's clock not): no
+ * suspect, and the sleep ends a quarantine. */
+static void loss_guard_sleep()
+{
+    Rig r;
+    int64_t boot = 1000000;
+    r.svc->server().boot_clock = [&] { return boot + r.now; };
+    cr::Client h("heavy", r.path);
+    r.clients = {&h};
+    r.pump(50);
+    effect_on(h, "panel", kHeavyZ);
+    r.pump(1500);
+    boot += 4 * 3600 * 1000;
+    r.port.watchdog();
+    r.port.set_up(false);
+    r.pump(9000, 50);
+    r.port.set_up(true);
+    r.pump(3000);
+    ok("asleep between the mapping and the loss: no strike",
+       !has(r.svc->server().status_text(r.now), "loss guard: heavy"));
+    const int losses = drive(r, 60000);
+    ok("then quarantined by its losses", losses == 2 && !h.quarantine.empty());
+    boot += 3 * 60 * 1000;
+    r.pump(1500, 50);
+    ok("a sleep of ignition_ms or more ends the quarantine", h.quarantine.empty() && heavy_made(r));
+}
+
+/* hud_slot = auto moving the HUD while heavy is quarantined: its parked
+ * connection is left alone (told nothing again), waze's too. */
+static void loss_guard_hud_move()
+{
+    Rig r;
+    TargetSpec hs;
+    hs.name = "hud"; hs.slot = 0x323; hs.scene_id = 0x010004f9; hs.width = 800; hs.height = 480; hs.linger_ms = 3000;
+    hs.yield_slots = {0x321, 0x322};
+    hs.alt_slot = 0x373; hs.alt_width = 480; hs.alt_height = 240; hs.alt_yield_slots = {0x371, 0x372};
+    r.sc.targets.push_back(hs);
+    r.start();
+    cr::Client w("waze", r.path), h("heavy", r.path);
+    Events ew;
+    ew.wire(w);
+    int told = 0;
+    h.on_quarantine = [&told](const std::string &) { told++; };
+    r.clients = {&w, &h};
+    r.pump(50);
+    effect_on(w, "map", 1);
+    effect_on(h, "map", kHeavyZ);
+    drive(r, 240000);
+    const int before = told;
+    const int ready = ew.ready;
+    std::vector<SlotInfo> f40;
+    for (const auto &e : std::vector<std::pair<uint64_t, uint32_t>>{
+             {0x321, 0}, {0x322, 0}, {0x323, 0}, {0x371, 1}, {0x372, 1}, {0x373, 1}}) {
+        SlotInfo s;
+        s.slot = e.first;
+        s.status = e.second;
+        f40.push_back(s);
+    }
+    r.svc->slots().on_slots(f40, r.now);
+    r.pump(12000);
+    ok(("hud move while heavy is quarantined: its parked connection left alone (" + std::to_string(before) + ", " +
+        std::to_string(told) + "), waze's too")
+           .c_str(),
+       !h.quarantine.empty() && before >= 1 && told == before && ew.ready == ready &&
+           has(r.svc->server().status_text(r.now), "(auto: moved from 0x323)"));
+}
+
+/* heavy's panel parked behind the stock HMI's content through its turn,
+ * shown only during waze's: waze is never struck. */
+static void loss_guard_parked_turn()
+{
+    const uint64_t kStockPanel = 0x01000401;
+    Rig r;
+    cr::Client h("heavy", r.path), w("waze", r.path);
+    Events ew;
+    ew.wire(w);
+    r.clients = {&h, &w};
+    r.pump(50);
+    effect_on(w, "map", 1);
+    effect_on(h, "panel", kHeavyZ);
+    int losses = drive(r, 20000, 9000, 1);
+    r.port.stock_map(0x203, kStockPanel);
+    losses += drive(r, 35000);
+    ok("parked turn: heavy's turn ends unsettled at 30 s, waze let in, no loss meanwhile",
+       losses == 1 && ew.target["map"] == "shown" && r.svc->slots().status(1).state == TargetState::Parked);
+    r.port.stock_unmap(0x203, kStockPanel);
+    losses += drive(r, 120000);
+    const std::string end = r.svc->server().status_text(r.now);
+    ok(("parked turn: heavy shown later, waze never struck, heavy quarantined (" + std::to_string(losses) +
+        " losses)")
+           .c_str(),
+       w.quarantine.empty() && !has(end, "loss guard: waze") &&
+           has(end, "loss guard: heavy quarantined until the next ignition cycle") && ew.target["map"] == "shown");
+}
+
+/* Three apps; heavy's video on the map waze shows, its phone sending a
+ * frame only every 9 s: each turn waits for its content to be on the
+ * display, and neither waze nor the third app is ever struck. */
+static void loss_guard_late_content()
+{
+    Rig r;
+    cr::Client w("waze", r.path), h("heavy", r.path), t("theme", r.path);
+    r.clients = {&w, &h, &t};
+    r.pump(50);
+    effect_on(w, "map", 1);
+    cr::LayerOptions lo;
+    lo.target = "map";
+    lo.z = kHeavyZ;
+    lo.contend = true;
+    cr::VideoOptions vo;
+    vo.stall_ms = 600000;
+    const uint32_t video = h.video(lo, vo);
+    effect_on(t, "panel", 2);
+    const std::vector<uint8_t> f = atlas(3);
+    int64_t next_frame = r.now;
+    uint32_t seq = 1;
+    const int losses = drive(r, 300000, 9000, 0, [&] {
+        if (r.now >= next_frame) {
+            h.frame(video, f.data(), f.size(), seq++);
+            next_frame = r.now + 9000;
+        }
+    });
+    const std::string st = r.svc->server().status_text(r.now);
+    ok(("late content: heavy quarantined, waze and theme never struck (" + std::to_string(losses) + " losses)")
+           .c_str(),
+       has(st, "loss guard: heavy quarantined") && !has(st, "loss guard: waze") && !has(st, "loss guard: theme") &&
+           w.quarantine.empty() && t.quarantine.empty() && losses <= 5);
+}
+
+/* Shader pacing: 60 layers with 60 shaders of their own reach the display
+ * one new shader every shader_pace_ms, the others waiting with the reason;
+ * 60 layers sharing one shader at once; after the display service went
+ * away and came back, paced again; with 0, all at once. */
+static int shown(const Events &e)
+{
+    int n = 0;
+    for (const auto &kv : e.layer)
+        n += kv.second == "shown";
+    return n;
+}
+
+static void shader_pacing()
+{
+    const auto fs = [](int i) {
+        return "#version 100\nprecision mediump float;\nvoid main(){gl_FragColor=vec4(" + std::to_string(i) +
+               ".0/1000.0,0.2,0.3,1.0);}";
+    };
+    {
+        Rig r;
+        cr::Client c("theme", r.path);
+        Events ec;
+        ec.wire(c);
+        r.clients = {&c};
+        r.pump(50);
+        cr::LayerOptions lo;
+        lo.target = "panel";
+        lo.contend = true;
+        for (int i = 0; i < 60; i++) {
+            lo.x = (i % 16) * 120;
+            lo.y = (i / 16) * 90;
+            lo.w = 110;
+            lo.h = 80;
+            c.effect(lo, cr::EffectOptions{fs(i), "", 0});
+        }
+        r.pump(1000);
+        const int first = shown(ec);
+        const std::string st = r.svc->server().status_text(r.now);
+        ok(("pacing: 60 shaders of their own, 1 s in: a burst of 16 and a few more shown (" + std::to_string(first) +
+            "), the rest wait why")
+               .c_str(),
+           first >= 16 && first <= 26 && has(st, Compositor::kShaderWaitReason));
+        r.pump(8000);
+        ok(("  all shown within 60 x 125 ms (" + std::to_string(shown(ec)) + ")").c_str(), shown(ec) == 60);
+
+        r.port.watchdog();
+        r.port.set_up(false);
+        r.pump(9000, 50);
+        r.port.set_up(true);
+        r.pump(3000);
+        const int again = shown(ec);
+        ok(("  the display service back: paced again (" + std::to_string(again) + " shown 3 s in)").c_str(),
+           again < 60 && again >= 1);
+        r.pump(9000);
+        ok("  and all shown again", shown(ec) == 60);
+    }
+    {
+        Rig r;
+        cr::Client c("theme", r.path);
+        Events ec;
+        ec.wire(c);
+        r.clients = {&c};
+        r.pump(50);
+        cr::LayerOptions lo;
+        lo.target = "panel";
+        lo.contend = true;
+        for (int i = 0; i < 60; i++) {
+            lo.x = (i % 16) * 120;
+            lo.y = (i / 16) * 90;
+            lo.w = 110;
+            lo.h = 80;
+            c.effect(lo, cr::EffectOptions{fs(1), "", 0});
+        }
+        r.pump(1000);
+        ok("pacing: 60 layers sharing one shader: all shown at once", shown(ec) == 60);
+    }
+    {
+        /* A burst counts once across targets being fetched: while the
+         * panel's scene with 16 new shaders is still being fetched, another
+         * app's 16 on the map wait, and go once the panel is shown. */
+        Rig r;
+        r.port.grant_ms = 3000;
+        cr::Client p("theme", r.path), c("cluster", r.path);
+        Events ep, ec;
+        ep.wire(p);
+        ec.wire(c);
+        r.clients = {&p, &c};
+        r.pump(50);
+        cr::LayerOptions lo;
+        lo.target = "panel";
+        lo.contend = true;
+        for (int i = 0; i < 16; i++)
+            p.effect(lo, cr::EffectOptions{fs(800 + i), "", 0});
+        r.pump(2500);
+        cr::LayerOptions mo;
+        mo.target = "map";
+        mo.contend = true;
+        for (int i = 0; i < 16; i++)
+            c.effect(mo, cr::EffectOptions{fs(900 + i), "", 0});
+        r.pump(300);
+        int turn = 0;
+        {
+            std::istringstream st(r.svc->server().status_text(r.now));
+            std::string line;
+            while (std::getline(st, line))
+                turn += has(line, "of cluster on map") && has(line, Compositor::kShaderWaitReason);
+        }
+        ok(("pacing: a burst counts once across targets being fetched: the map's 16 wait their turn while the panel "
+            "is fetched (" + std::to_string(turn) + ")")
+               .c_str(),
+           r.svc->slots().status(1).state == TargetState::Acquiring && turn == 16);
+        r.pump(8000);
+        ok("  and all show once it is", shown(ep) == 16 && shown(ec) == 16);
+    }
+    {
+        /* A target the KOMBI parks behind the stock HMI's content holds
+         * nothing back: another app's new shaders still go. */
+        Rig r;
+        r.port.stock_map(0x203, 0x01000401);
+        cr::Client p("theme", r.path), c("cluster", r.path);
+        Events ep, ec;
+        ep.wire(p);
+        ec.wire(c);
+        r.clients = {&p, &c};
+        r.pump(50);
+        cr::LayerOptions lo;
+        lo.target = "panel";
+        lo.contend = true;
+        for (int i = 0; i < 16; i++)
+            p.effect(lo, cr::EffectOptions{fs(600 + i), "", 0});
+        r.pump(4000);
+        cr::LayerOptions mo;
+        mo.target = "map";
+        mo.contend = true;
+        for (int i = 0; i < 8; i++)
+            c.effect(mo, cr::EffectOptions{fs(700 + i), "", 0});
+        r.pump(1500);
+        ok("pacing: a parked target holds nothing back: another app's new shaders show",
+           r.svc->slots().status(1).state == TargetState::Parked && shown(ec) == 8);
+    }
+    {
+        /* An app with a burst of shaders of its own shows as without pacing. */
+        Rig r;
+        cr::Client c("cluster", r.path);
+        Events ec;
+        ec.wire(c);
+        r.clients = {&c};
+        r.pump(50);
+        cr::LayerOptions lo;
+        lo.target = "panel";
+        lo.contend = true;
+        for (int i = 0; i < 16; i++) {
+            lo.x = (i % 8) * 200;
+            lo.y = (i / 8) * 200;
+            lo.w = 180;
+            lo.h = 180;
+            c.effect(lo, cr::EffectOptions{fs(500 + i), "", 0});
+        }
+        r.pump(1000);
+        ok("pacing: an app with 16 shaders of its own: all shown at once, none waiting",
+           shown(ec) == 16 && !has(r.svc->server().status_text(r.now), Compositor::kShaderWaitReason));
+    }
+    {
+        /* A mesh on the display given parts with new shaders: it waits whole
+         * for their turns, then shows them. An exclusive layer waiting for
+         * its turn blanks nothing below it. */
+        Rig r;
+        cr::Client c("mesh", r.path), w("waze", r.path);
+        Events ec, ew;
+        ec.wire(c);
+        ew.wire(w);
+        r.clients = {&c, &w};
+        r.pump(50);
+        cr::LayerOptions lo;
+        lo.target = "panel";
+        lo.contend = true;
+        lo.z = 1;
+        const uint32_t below = w.effect(lo, cr::EffectOptions{fs(1), "", 0});
+        r.pump(1500);
+        cr::LayerOptions ml = lo;
+        ml.z = 2;
+        ml.w = 400;
+        ml.h = 300;
+        cr::MeshOptions mo;
+        mo.cz = 6;
+        const uint32_t box = c.mesh(ml, mo);
+        r.pump(500);
+        for (int i = 0; i < 16; i++)   /* the burst spent */
+            c.effect(lo, cr::EffectOptions{fs(400 + i), "", 0});
+        r.pump(100);
+        cr::PartOptions po;
+        po.vs = "#version 100\nattribute vec3 a_position;\nuniform mat4 u_mvp;\nvoid main(){gl_Position=u_mvp*vec4(a_position,1.0);}";
+        for (int k = 1; k <= 5; k++) {
+            po.fs = fs(100 + k);
+            c.part(box, (uint32_t)k, po);
+            c.geometry(box, (uint32_t)k, cube());
+        }
+        r.pump(100);
+        ok("pacing: a shown mesh given 5 parts with new shaders waits for their turns",
+           ec.layer[box] == "waiting" && has(r.svc->server().status_text(r.now), Compositor::kShaderWaitReason));
+        r.pump(3000);
+        FakeGraph *g = r.gpu.graph("panel");
+        ok("  then shown, each part once in the scene",
+           ec.layer[box] == "shown" && g && g->shown.parts.size() == 5);
+        for (int i = 0; i < 36; i++)
+            c.effect(lo, cr::EffectOptions{fs(200 + i), "", 0});
+        cr::LayerOptions ex = lo;
+        ex.z = 50;
+        ex.exclusive = true;
+        const uint32_t top = c.effect(ex, cr::EffectOptions{fs(300), "", 0});
+        r.pump(500);
+        ok("  an exclusive layer waiting its turn suspends nothing below it",
+           ec.layer[top] == "waiting" && ew.layer[below] == "shown");
+        r.pump(9000);
+        ok("  shown at its turn, then the layers below wait under it",
+           ec.layer[top] == "shown" && ew.layer[below] == "suspended");
+    }
+    {
+        /* The panel's fetch fails once, then twice in a row (its scene
+         * published again): the shaders sent into it while it was fetched
+         * wait their turn again, so the fetch that shows it brings a burst
+         * of new shaders at most. */
+        for (int fails = 1; fails <= 2; fails++) {
+            Rig r;
+            r.port.grant_ms = 600000;
+            cr::Client c("theme", r.path);
+            Events ec;
+            ec.wire(c);
+            r.clients = {&c};
+            r.pump(50);
+            cr::LayerOptions lo;
+            lo.target = "panel";
+            lo.contend = true;
+            for (int i = 0; i < 40; i++) {
+                lo.x = (i % 16) * 120;
+                lo.y = (i / 16) * 90;
+                lo.w = 110;
+                lo.h = 80;
+                c.effect(lo, cr::EffectOptions{fs(300 + i), "", 0});
+            }
+            const uint64_t scene = r.sc.targets[1].scene_id;
+            bool failed = true;
+            for (int f = 0; f < fails; f++) {
+                for (int i = 0; i < 2000 && r.svc->slots().status(1).state != TargetState::Acquiring; i++)
+                    r.pump(5);
+                r.pump(1500);
+                failed = failed && r.svc->slots().status(1).state == TargetState::Acquiring;
+                r.port.pending.erase(scene);
+                r.svc->slots().on_refused(scene, Refusal::FetchFailed, "E_FETCH_STATUS_FAILED", r.now);
+                r.pump(5);
+                failed = failed && r.svc->slots().status(1).state == TargetState::Waiting;
+                r.pump(3000);   /* the burst whole again */
+            }
+            r.port.grant_ms = 50;
+            for (int i = 0; i < 4000 && r.svc->slots().status(1).state != TargetState::Shown; i++)
+                r.pump(5);
+            r.pump(20);
+            const int first = shown(ec);
+            ok(("pacing: a fetch failed " + std::to_string(fails) +
+                (fails == 1 ? " time, its scene kept" : " times, its scene published again") +
+                ": the fetch that shows it brings a burst at most (" + std::to_string(first) + ")")
+                   .c_str(),
+               failed && r.svc->slots().status(1).state == TargetState::Shown && first >= 1 && first <= 16);
+            r.pump(8000);
+            ok("  and all shown in their turns", shown(ec) == 40);
+        }
+    }
+    {
+        Rig r;
+        r.sc.shader_pace_ms = 0;
+        r.start();
+        cr::Client c("theme", r.path);
+        Events ec;
+        ec.wire(c);
+        r.clients = {&c};
+        r.pump(50);
+        cr::LayerOptions lo;
+        lo.target = "panel";
+        lo.contend = true;
+        for (int i = 0; i < 60; i++) {
+            lo.x = (i % 16) * 120;
+            lo.y = (i / 16) * 90;
+            lo.w = 110;
+            lo.h = 80;
+            c.effect(lo, cr::EffectOptions{fs(i), "", 0});
+        }
+        r.pump(1000);
+        ok("pacing 0: 60 shaders of their own all shown at once", shown(ec) == 60);
+    }
+}
+
+static void loss_guard()
+{
+    loss_guard_two_apps("panel", false);
+    loss_guard_two_apps("map", false);
+    loss_guard_two_apps("panel", true);
+    loss_guard_two_apps("map", false, true);
+    loss_guard_two_apps("panel", true, false, 2800, 9000);
+    loss_guard_two_apps("panel", true, false, 2000, 60000);
+    loss_guard_parked_turn();
+    loss_guard_late_content();
+    loss_guard_late_app();
+    loss_guard_hidden_waze();
+    loss_guard_sleep();
+
+    {
+        Rig r;
+        cr::Client h("heavy", r.path);
+        r.clients = {&h};
+        r.pump(50);
+        effect_on(h, "panel", kHeavyZ);
+        const int losses = drive(r, 120000);
+        ok("one heavy app: quarantined after 2 losses", losses == 2 && !h.quarantine.empty() && !heavy_made(r));
+        /* Its reconnects stay parked: nothing reaches the display. */
+        {
+            cr::Client h2("heavy", r.path);
+            r.clients = {&h, &h2};
+            effect_on(h2, "panel", kHeavyZ);
+            r.pump(1000);
+            ok("  a second connection of it: parked, told, nothing made", !h2.quarantine.empty() && !heavy_made(r));
+            r.clients = {&h};
+        }
+        r.pump(100);
+    }
+    {
+        /* A drop long after the last mapping: nobody suspected, nothing
+         * changes. */
+        Rig r;
+        cr::Client w("waze", r.path);
+        Events ew;
+        ew.wire(w);
+        r.clients = {&w};
+        r.pump(50);
+        effect_on(w, "map", 1);
+        r.pump(15000);
+        const int ready = ew.ready;
+        uint64_t log_seq = 0;
+        std::vector<std::string> lines;
+        cld::log_lines_since(&log_seq, &lines);
+        lines.clear();
+        r.port.watchdog();
+        r.port.set_up(false);
+        r.pump(9000, 50);
+        r.port.set_up(true);
+        r.pump(3000);
+        cld::log_lines_since(&log_seq, &lines);
+        bool guard = false;
+        for (const std::string &l : lines)
+            guard = guard || l.find("loss guard") != std::string::npos;
+        ok("a drop 15 s after the mapping: no strike, the app kept connected, the map shown again",
+           !guard && ew.ready == ready && ew.target["map"] == "shown");
+    }
+    {
+        /* Off: the loop goes on. */
+        Rig r;
+        r.sc.loss_guard.window_ms = 0;
+        r.start();
+        cr::Client h("heavy", r.path);
+        r.clients = {&h};
+        r.pump(50);
+        effect_on(h, "panel", kHeavyZ);
+        const int losses = drive(r, 60000);
+        ok("loss_guard_window_ms 0: no guard, the loop goes on", losses >= 4 && h.quarantine.empty() && heavy_made(r));
+    }
 }
 
 /* A service that answers the hello as told and keeps what the client
@@ -689,7 +1380,9 @@ static void repeats()
         ea.wire(a);
         r.clients = {&a};
         r.pump(50);
-        const uint32_t map = a.video(lo, vo);
+        cr::VideoOptions opts = vo;
+        opts.map_updates = true;
+        const uint32_t map = a.video(lo, opts);
         r.pump(100);
         std::vector<uint8_t> last;
         for (int i = 0; i < 6; i++) {
@@ -702,6 +1395,7 @@ static void repeats()
         const std::vector<const Layer *> v = r.svc->compositor().layers();
         ok("shared frames: each frame through the layer's buffer, shown and written",
            has(st, "6 frames through its shared buffer of 2 slots") && ea.layer[map] == "shown" && v.size() == 1 &&
+               static_cast<const VideoLayer *>(v[0])->video().map_updates &&
                v[0]->write_stats().frames >= 1 && a.latest(map, &got) && got == last);
         /* Legacy JSON "slot" notification stays accepted for older clients. */
         {
@@ -2392,59 +3086,6 @@ static void hosting_from_layers()
     for (int q : g->visible())
         edges += g->shown.quads.at(q).uniforms.count("u_edge") ? 1 : 0;
     ok("layer hosts: an edge drawn on the hosted video", edges == 2);
-    a.host(h);
-    r.pump(100);
-
-    /* The mask: the hosted picture's own quads drawn by the mask's effect,
-     * with the mode, the feather and the quad's rect on the panel. */
-    auto masked_quads = [&](std::string *uni) {
-        int n = 0;
-        const auto *mg = r.gpu.graph("panel");
-        for (int q : mg->visible()) {
-            const auto &fq = mg->shown.quads.at(q);
-            if (!fq.uniforms.count("u_mask"))
-                continue;
-            n++;
-            if (uni) {
-                char t[200];
-                const std::vector<float> &m = fq.uniforms.at("u_mask"), &s = fq.uniforms.at("u_mask_sz");
-                std::snprintf(t, sizeof t, "%g %g %d %d %u %u", m[0], m[1], (int)m[2] - fq.r.x, (int)m[3] - fq.r.y,
-                              (unsigned)s[0] - fq.r.w, (unsigned)s[1] - fq.r.h);
-                *uni = t;
-            }
-        }
-        return n;
-    };
-    cr::Host mh = h;
-    mh.mask_mode = 1;
-    mh.mask_feather = 84;
-    a.host(mh);
-    r.pump(100);
-    std::string mu;
-    const int masked = masked_quads(&mu);
-    ok("layer hosts: a mask draws the hosted video faded, with its mode, feather and rect",
-       masked == 1 && mu == "1 84 0 0 0 0" && b.hosts.count("map") && b.hosts["map"].shown);
-    mh.mask_feather = 0;   /* the default */
-    a.host(mh);
-    r.pump(100);
-    masked_quads(&mu);
-    ok("layer hosts: a mask without mask_feather: 52 px", mu == "1 52 0 0 0 0");
-    a.host(h);
-    r.pump(100);
-    ok("layer hosts: the mask ended: the video drawn by its own effect again",
-       masked_quads(nullptr) == 0 && b.hosts.count("map") && b.hosts["map"].shown);
-    {
-        Raw raw(r.path);
-        raw.send("{\"op\":\"hello\",\"app\":\"raw\",\"proto\":1}");
-        raw.send("{\"op\":\"host\",\"into\":\"panel\",\"target\":\"map\",\"x\":0,\"y\":0,\"w\":100,\"h\":50,"
-                 "\"mask_mode\":2}");
-        raw.send("{\"op\":\"host\",\"into\":\"panel\",\"target\":\"map\",\"x\":0,\"y\":0,\"w\":100,\"h\":50,"
-                 "\"mask_mode\":1,\"mask_feather\":200}");
-        r.pump(100);
-        const std::string got = raw.events();
-        ok("layer hosts: refused: mask_mode past 1, a feather past 160",
-           got.find("mask_mode must be") != std::string::npos && got.find("mask_feather must be") != std::string::npos);
-    }
     a.host(h);
     r.pump(100);
 
@@ -4180,8 +4821,45 @@ static void idle_cadence_and_status_file()
     r.pump(100);
     ok("dropping timed effect returns shown static target to 250 ms cadence", r.svc->timeout_ms(r.now) == 250);
 
+    /* counters.txt: every layer's writes since the start, a dropped layer's
+     * kept, rewritten only in a second something was written. */
+    const std::string counters_path = dir + "/counters.txt";
+    auto counters = [&counters_path]() {
+        std::ifstream in(counters_path);
+        std::string line;
+        std::getline(in, line);
+        return line;
+    };
+    ok("counters.txt: written once nothing was written yet", counters() == "upload: bytes=0 frames=0 holds=0");
+    cr::LayerOptions vl;
+    vl.target = "map";
+    const uint32_t video = c.video(vl, cr::VideoOptions());
+    const std::vector<uint8_t> f = atlas(1);
+    uint64_t sent = 0;
+    for (int k = 0; k < 3; k++) {
+        c.frame(video, f.data(), f.size(), 1 + k);
+        r.pump(400);
+    }
+    r.pump(1100);
+    unsigned long long bytes = 0, frames = 0, holds = 0;
+    const std::string after = counters();
+    const bool parsed = std::sscanf(after.c_str(), "upload: bytes=%llu frames=%llu holds=%llu", &bytes, &frames, &holds) == 3;
+    sent = frames;
+    ok("counters.txt: the video's frames and bytes counted", parsed && frames >= 1 && bytes > 0);
+    c.drop(video);
+    r.pump(1100);
+    struct stat sc0, sc1;
+    const bool c0 = stat(counters_path.c_str(), &sc0) == 0;
+    r.pump(2200);
+    const bool c1 = stat(counters_path.c_str(), &sc1) == 0;
+    unsigned long long bytes2 = 0, frames2 = 0, holds2 = 0;
+    std::sscanf(counters().c_str(), "upload: bytes=%llu frames=%llu holds=%llu", &bytes2, &frames2, &holds2);
+    ok("counters.txt: a dropped layer's writes kept, not rewritten while nothing is written",
+       c0 && c1 && sc0.st_ino == sc1.st_ino && frames2 == sent && bytes2 == bytes);
+
     r.svc.reset();
     unlink(status_path.c_str());
+    unlink(counters_path.c_str());
     rmdir(dir.c_str());
 }
 
@@ -4705,6 +5383,9 @@ int main()
     hud_yield_choice();
     hud_auto_move();
     display_drops();
+    loss_guard();
+    loss_guard_hud_move();
+    shader_pacing();
     repeats();
     fresh_frames();
     fresh_frames_give_way();

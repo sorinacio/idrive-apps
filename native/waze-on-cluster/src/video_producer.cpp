@@ -31,11 +31,16 @@ const char *source_name(int s) { return s == kAvb ? "avb" : "udp"; }
 
 VideoProducer::VideoProducer(const VideoConfig &cfg)
     : cfg_(cfg), atlas_bytes_((size_t)cfg.tex_width * atlas_height(cfg.tex_height)),
-      change_(cfg.tex_width, cfg.tex_height), freeze_(cfg.freeze), pace_(cfg.picture_fps), picture_fps_(cfg.picture_fps)
+      map_size_(cfg.map_size_file, cfg.src_crop), change_(cfg.tex_width, cfg.tex_height), freeze_(cfg.freeze),
+      pace_(cfg.picture_fps), picture_fps_(cfg.picture_fps)
 {
     rtp_sink_ = [this](const uint8_t *d, size_t n, bool end_of_au) { on_nal(d, n, end_of_au); };
     rtp_.on_gap = [this](const RtpH264::Gap &g) { gaps_.gap(g, packet_->source, packet_->dropped); };
+    decoder_.on_sequence([this] { return sequence_crop(); });
     decoder_.on_sps([this](const uint8_t *nal, size_t len) {
+        SpsInfo info;
+        if (parse_sps(nal, len, &info) && info.width && info.height)
+            sequence_.store((uint64_t)info.width << 32 | info.height);
         const std::string line = sps_log_.sps(nal, len, feed_source_, feed_now_ms_);
         if (!line.empty()) {
             sps_dirty_ = true;
@@ -142,9 +147,12 @@ std::string VideoProducer::probe_report() const
         std::snprintf(wait, sizeof wait, "; the stream arrives with no keyframe and nothing decoded for %lld s",
                       (long long)(w / 1000));
     ProbeSnapshot snap;
+    uint64_t largest = 0;
     {
         std::lock_guard<std::mutex> lock(stats_mutex_);
         snap = probe_snap_;
+        largest = probe_largest_au_;
+        probe_largest_au_ = 0;
     }
     const RtpH264::Stats &st = snap.rtp;
     {
@@ -186,6 +194,10 @@ std::string VideoProducer::probe_report() const
                       backlog_.behind(cld::now_ms()) ? "; the decoder is behind the stream" : "");
         r += line;
         r += FrameTiming::describe(timing_.total()) + "\n";
+        std::snprintf(line, sizeof line, "counters: bytes=%llu largest_frame=%llu wait_ms=%lld\n",
+                      (unsigned long long)st.bytes, (unsigned long long)largest,
+                      (long long)(queue_.oldest_wait_us() / 1000));
+        r += line;
     }
     return r + probe_.report();
 }
@@ -224,8 +236,11 @@ void VideoProducer::publish_probe(bool force, bool wake_decode, int64_t now_ms)
     probe_display_order_ = disp;
     const bool copy_sps = sps_dirty_;
     sps_dirty_ = false;
+    const uint64_t largest = rtp_.take_largest_au();
     std::lock_guard<std::mutex> lock(stats_mutex_);
     probe_snap_.rtp = rtp_.stats();
+    if (largest > probe_largest_au_)
+        probe_largest_au_ = largest;
     probe_snap_.pack_us = decoder_.pack_us();
     probe_snap_.vpp_us = decoder_.vpp_us();
     probe_snap_.decoder_up = decoder_up_;
@@ -577,6 +592,17 @@ void VideoProducer::pass_part()
         p = part_wanted_;
     }
     decoder_.set_part(p);
+}
+
+SourceCrop VideoProducer::sequence_crop()
+{
+    std::string line;
+    const CropChoice c = map_size_.at_sequence(&line);
+    queue_log(false, std::move(line));
+    aa_stream_ = c.from_file ? (uint64_t)c.file.aa_w << 32 | c.file.aa_h : (uint64_t)kAaWidth << 32 | kAaHeight;
+    std::lock_guard<std::mutex> lock(frame_mutex_);
+    choice_ = c;
+    return c.crop;
 }
 
 void VideoProducer::set_part(const OutputPart &p)

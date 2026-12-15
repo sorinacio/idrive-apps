@@ -91,6 +91,7 @@ struct VideoOptions {
      * for a newer one (PROTOCOL.md "fresh_ms"); sent only when set, to a
      * service whose hello takes it (Client::takes_fresh_ms). */
     unsigned fresh_ms = 0;
+    bool map_updates = false;   /* optional bandwidth hint, ignored by older services */
 };
 
 /* RGBA, straight alpha, w x h (0: the layer's w and h, which must then be
@@ -270,18 +271,13 @@ struct Host {
     /* the edge drawn on the hosted picture (sent, all five, with edge_top or
      * edge_bottom; the event never carries it) */
     unsigned edge_top = 0, edge_bottom = 0, edge_fade = 0, edge_dim = 0, edge_blur = 0;
-    /* the mask along the cluster's dials (mask_mode 1; sent with it, and
-     * mask_feather when set; the event never carries them). Only to a
-     * service whose hello has host_mask (takes_host_mask()). */
-    unsigned mask_mode = 0, mask_feather = 0;
     bool operator==(const Host &o) const
     {
         return target == o.target && into == o.into && x == o.x && y == o.y && w == o.w && h == o.h &&
                src_x == o.src_x && src_y == o.src_y && src_w == o.src_w && src_h == o.src_h && shown == o.shown &&
                hide == o.hide &&
                edge_top == o.edge_top && edge_bottom == o.edge_bottom && edge_fade == o.edge_fade &&
-               edge_dim == o.edge_dim && edge_blur == o.edge_blur && mask_mode == o.mask_mode &&
-               mask_feather == o.mask_feather;
+               edge_dim == o.edge_dim && edge_blur == o.edge_blur;
     }
     bool operator!=(const Host &o) const { return !(*this == o); }
 };
@@ -496,6 +492,12 @@ public:
     unsigned fps_cap = 0;
     std::string fps_cap_app;
     std::function<void(unsigned fps, const std::string &app)> on_fps_cap;
+    /* The service keeps this app off the display until the next ignition
+     * cycle (PROTOCOL.md "quarantine"): why; empty: it does not, or not
+     * connected. on_quarantine: it changed, also to empty when the
+     * connection goes. */
+    std::string quarantine;
+    std::function<void(const std::string &reason)> on_quarantine;
     void request_status();
     /* The service's hello: its backend ("id7", "id8") and targets ("map:1088x480,..."). */
     std::string backend, targets;

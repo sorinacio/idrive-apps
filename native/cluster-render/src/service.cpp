@@ -9,6 +9,7 @@
 #endif
 
 #include <algorithm>
+#include <cstdio>
 
 #include "log.h"
 
@@ -51,6 +52,24 @@ Service::Service(Gpu *gpu, Port *port, const ServiceConfig &cfg) : cfg_(cfg), sl
     server_->ceiling_text = [memory]() { return memory->status_text(); };
     server_->set_scene_files(cfg_.scene_files);
     server_->set_drop_ins(cfg_.drop_ins);
+    server_->set_loss_guard(cfg_.loss_guard);
+    Server *server = server_.get();
+    comp_->set_shader_pace_ms(cfg_.shader_pace_ms, cfg_.shader_burst);
+    /* The display service gone, its display compiles every shader again:
+     * the scenes go too, so each is published again with its new shaders
+     * paced. */
+    Compositor *comp = comp_.get();
+    SlotManager *slots = &slots_;
+    comp_->on_admitted = [server](uint64_t owner, int target, int64_t now_ms) {
+        server->admitted(owner, target, now_ms);
+    };
+    slots_.on_display = [server, comp, slots](bool up, int64_t now_ms) {
+        server->on_display(up, now_ms);
+        if (!up && comp->paces_shaders()) {
+            comp->forget_shaders();
+            slots->unpublish_all();
+        }
+    };
 #ifdef __GLIBC__
     release_memory = [] { malloc_trim(0); };
 #endif
@@ -89,7 +108,7 @@ int Service::timeout_ms(int64_t now_ms) const
     int64_t t = active ? 1000 / std::max(1, cfg_.fps) : at_rest() ? kRestMs : 250;
     if (released_ms_ >= 0)
         t = std::min(t, std::max<int64_t>(1, released_ms_ + kTrimMs - now_ms));
-    for (int64_t w : {comp_->wake_in_ms(now_ms), slots_.wake_in_ms(now_ms)})
+    for (int64_t w : {comp_->wake_in_ms(now_ms), slots_.wake_in_ms(now_ms), server_->wake_in_ms(now_ms)})
         if (w > 0 && w < t)
             t = w;
     return (int)t;
@@ -101,6 +120,7 @@ void Service::after_poll(const std::vector<pollfd> &fds, size_t first, int64_t n
     comp_->arrange(now_ms);
     slots_.follow(now_ms);
     slots_.tick(now_ms);
+    server_->tick(now_ms);
     comp_->render(now_ms);
     server_->report(now_ms);
     if (second_ms_ < 0)
@@ -221,9 +241,39 @@ void Service::sample(int64_t now_ms)
             }
         }
     trace_.add(s);
+    const bool more = since(w.bytes, written_.bytes) || since(w.frames, written_.frames) || since(w.holds, written_.holds);
+    uploaded_.bytes += since(w.bytes, written_.bytes);
+    uploaded_.frames += since(w.frames, written_.frames);
+    uploaded_.holds += since(w.holds, written_.holds);
     written_ = w;
+    if (more || !counters_written_)
+        write_counters();
     memory_->update(shown ? now_ms - second_ms_ : 0, comp_->governor().removal_level() / 1024);
     second_ms_ = now_ms;
+}
+
+/* counters.txt beside status.txt, rewritten each second something was
+ * written: every layer's bytes, frames and budget holds since the start,
+ * for a reader to take the rates from. */
+void Service::write_counters()
+{
+    const size_t slash = cfg_.status_path.rfind('/');
+    if (slash == std::string::npos)
+        return;
+    const std::string path = cfg_.status_path.substr(0, slash + 1) + "counters.txt", tmp = path + ".tmp";
+    char text[160];
+    const int n = std::snprintf(text, sizeof text, "upload: bytes=%llu frames=%llu holds=%llu\n",
+                                (unsigned long long)uploaded_.bytes, (unsigned long long)uploaded_.frames,
+                                (unsigned long long)uploaded_.holds);
+    int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0)
+        return;
+    const bool whole = write(fd, text, (size_t)n) == (ssize_t)n;
+    close(fd);
+    if (whole && rename(tmp.c_str(), path.c_str()) == 0)
+        counters_written_ = true;
+    else
+        unlink(tmp.c_str());
 }
 
 void Service::log_minute(int64_t now_ms)

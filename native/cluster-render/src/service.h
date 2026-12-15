@@ -59,6 +59,11 @@ struct ServiceConfig {
     /* The TCP tables the send queue is read from (link_trace.h); empty:
      * not read. */
     std::vector<std::string> tcp_tables;
+    /* The loss guard (loss_guard.h). */
+    LossGuardConfig loss_guard;
+    /* Shader pacing (Compositor::set_shader_pace_ms); pace 0: none. */
+    int shader_pace_ms = 125;
+    int shader_burst = 16;
 };
 
 class Service {
@@ -122,7 +127,13 @@ private:
     LinkTrace trace_;
     int64_t second_ms_ = -1;
     WriteStats written_;   /* every target's, at the last sample */
+    /* Every layer's writes since the start, gone layers' included, as
+     * counters.txt beside status.txt has them; counters_written_: whether
+     * it was written yet. */
+    WriteStats uploaded_;
+    bool counters_written_ = false;
     void sample(int64_t now_ms);
+    void write_counters();
 };
 
 }  // namespace crs

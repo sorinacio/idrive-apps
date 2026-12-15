@@ -66,6 +66,8 @@ bool Config::set(const std::string &key, const std::string &value, bool append, 
         }
         it = values_.emplace(key, std::string()).first;
     }
+    if (on_set)
+        on_set(key);
     if (!append) {
         it->second = value;
         return true;

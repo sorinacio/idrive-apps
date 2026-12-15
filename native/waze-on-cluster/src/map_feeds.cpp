@@ -3,6 +3,7 @@
 #include "map_feeds.h"
 
 #include <algorithm>
+#include <cstdio>
 
 #include "log.h"
 
@@ -21,27 +22,30 @@ void MapFeeds::follow()
 {
     /* A feed made while the other is there starts from its newest picture:
      * the HUD's is made first, so it can still take the cluster's. */
-    if (hud_on_ && !hud_) {
+    const bool cluster_on = cluster_on_ && !bmw_route_, hud_on = hud_on_ && !bmw_route_;
+    if (hud_on && !hud_) {
         FeedConfig fc = base_;
         fc.target = "hud";
         fc.rect = MapRect();   /* map_rect is the cluster's */
         fc.video.fps = hud_fps_;
-        /* the HUD's frames go exact, into debt, and wait while the HUD's
-         * share is in debt: no packing on the renderer's thread for the HUD */
-        fc.video.pan_blocks = false;
+        /* pan_blocks as the cluster's: while the cluster's writes wait for
+         * the budget, a moving HUD frame goes as packed blocks, a third of
+         * the bytes, so with both shown neither starves the other; alone,
+         * the HUD goes exact */
         fc.vpp_scale = false;   /* the HUD scales whole frames */
-        fc.always_packed = false;   /* and goes exact (cluster map only) */
+        fc.always_packed = false;   /* cluster map only */
         hud_.reset(new MapFeed(fc));
         hud_->set_stream(live_, frozen_, picture_);
         hud_->changed(id_);
         log_info("hud: on, at most %u frames a second", hud_fps_);
     }
-    if (cluster_on_ != !!cluster_) {
+    if (cluster_on != !!cluster_) {
         /* off, its connection closes: the renderer drops its layer and the
          * KOMBI shows its own content again */
-        if (cluster_on_) {
+        if (cluster_on) {
             cluster_.reset(new MapFeed(base_));
             cluster_->set_stream(live_, frozen_, picture_);
+            send_card();
             if (hud_ && hud_->latest(&copy_))
                 cluster_->hold(&copy_, id_);
         } else {
@@ -49,9 +53,9 @@ void MapFeeds::follow()
                 hud_->hold(&copy_, id_);
             cluster_.reset();
         }
-        log_info("cluster: %s", cluster_on_ ? "on" : "off");
+        log_info("cluster: %s", cluster_on ? "on" : "off");
     }
-    if (!hud_on_ && hud_) {
+    if (!hud_on && hud_) {
         /* its connection closes: the renderer drops its layer and lets the
          * HUD's slot go */
         hud_.reset();
@@ -69,6 +73,16 @@ void MapFeeds::set_cluster(bool on)
 void MapFeeds::set_hud(bool on)
 {
     hud_on_ = on;
+    follow();
+}
+
+void MapFeeds::set_bmw_route(bool on)
+{
+    if (on == bmw_route_)
+        return;
+    bmw_route_ = on;
+    log_info(on ? "BMW's route guides: the map steps aside on the cluster and the HUD"
+                : "BMW's route ends: the map back where Show on puts it");
     follow();
 }
 
@@ -113,6 +127,38 @@ void MapFeeds::set_hud_keep_shown(bool keep)
     base_.hud_keep_shown = keep;
     if (hud_)
         hud_->set_hud_keep_shown(keep);
+}
+
+void MapFeeds::set_turn_card(bool on, bool top)
+{
+    card_on_ = on;
+    card_top_ = top;
+    send_card();
+}
+
+void MapFeeds::set_maneuver(const Maneuver &m)
+{
+    if (m == maneuver_)
+        return;
+    maneuver_ = m;
+    send_card();
+}
+
+void MapFeeds::send_card()
+{
+    if (!cluster_)
+        return;
+    /* none to draw, or no map to draw it over: nothing rendered */
+    if (!card_on_ || maneuver_.kind == Maneuver::None || !card_has_map()) {
+        cluster_->set_card(nullptr, 0, 0, 0, 0);
+        return;
+    }
+    /* below the arrow the compact card, clear of the phone's street name
+     * (turn_card.h) */
+    const bool compact = !card_top_;
+    render_turn_card(maneuver_, &card_, compact);
+    cluster_->set_card(&card_, kTurnCardW, compact ? kTurnCardCompactH : kTurnCardH, kTurnCardX,
+                       card_top_ ? kTurnCardTopY : kTurnCardBottomY);
 }
 
 void MapFeeds::set_guide_hold(bool hold)
@@ -227,6 +273,7 @@ void MapFeeds::repeat(uint64_t id, int64_t now_ms)
 
 void MapFeeds::set_stream(bool live, bool frozen, Picture picture)
 {
+    const bool was = live_ && !frozen_ && picture_ == Picture::Shown;
     live_ = live;
     frozen_ = frozen;
     picture_ = picture;
@@ -234,6 +281,8 @@ void MapFeeds::set_stream(bool live, bool frozen, Picture picture)
         cluster_->set_stream(live, frozen, picture);
     if (hud_)
         hud_->set_stream(live, frozen, picture);
+    if (was != (live && !frozen && picture == Picture::Shown))
+        send_card();   /* the card with the map */
 }
 
 FeedStatus MapFeeds::status(const std::string &decode, const std::string &stream) const
@@ -249,6 +298,7 @@ FeedStatus MapFeeds::status(const std::string &decode, const std::string &stream
     }
     s.cluster = cluster_on_;
     s.hud = hud_on_;
+    s.bmw_route = bmw_route_;
     if (!hud_) {
         s.hud_state = "off";
     } else {
@@ -276,7 +326,10 @@ void MapFeeds::request_report()
 
 std::string MapFeeds::report() const
 {
-    return (cluster_ ? cluster_->report() : std::string()) + (hud_ ? "--- hud\n" + hud_->report() : std::string());
+    char line[96];
+    std::snprintf(line, sizeof line, "pictures: cluster=%llu hud=%llu\n",
+                  (unsigned long long)(cluster_ ? cluster_->offered() : 0), (unsigned long long)(hud_ ? hud_->offered() : 0));
+    return line + (cluster_ ? cluster_->report() : std::string()) + (hud_ ? "--- hud\n" + hud_->report() : std::string());
 }
 
 }  // namespace woc

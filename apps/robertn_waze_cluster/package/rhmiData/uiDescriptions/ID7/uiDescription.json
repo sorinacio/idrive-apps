@@ -191,9 +191,9 @@
             }
           ]
         },
-        "65": {
-          "type": "checkBox",
-          "name": "wocFullView",
+        "40": {
+          "type": "button",
+          "name": "wocTurnCard",
           "properties": {
             "Visible": {
               "value": 1,
@@ -207,19 +207,37 @@
           "rows": [
             {
               "Text": {
-                "value": "Map on the whole cluster",
+                "value": "Turn card: \u2014",
                 "type": "Text"
-              },
-              "eParam_RowSelected": {
-                "value": false,
-                "type": "Bool"
               }
             }
           ]
         },
-        "66": {
+        "41": {
+          "type": "button",
+          "name": "wocTurnCardShow",
+          "properties": {
+            "Visible": {
+              "value": 1,
+              "type": "UInt"
+            },
+            "Focusable": {
+              "value": 3,
+              "type": "UInt"
+            }
+          },
+          "rows": [
+            {
+              "Text": {
+                "value": "Show an example",
+                "type": "Text"
+              }
+            }
+          ]
+        },
+        "94": {
           "type": "label",
-          "name": "wocFullViewStatus",
+          "name": "wocTurnCardHint",
           "properties": {
             "Visible": {
               "value": 0,

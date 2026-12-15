@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Nisipeanu
-/* carplay_patch.js — six reversible edits to the CarPlay binary that,
+/* carplay_patch.js — seven reversible edits to the CarPlay binary that,
  * together, put the CarPlay instrument-cluster ("alternate screen") H.264 where
- * this tool can read it, at the size this tool displays (PATCH.md).
+ * this tool can read it, at the size and frame rate this tool displays
+ * (PATCH.md).
  *
  *   variant  one 4-byte jump-table slot. The converter maps raw
  *            KI_KOMBI_VARIANT 9->IC_HIGH, 10->IC_MID, everything else incl. 7
@@ -31,11 +32,15 @@
  *            shows, so the patch with `--panel high` rewrites the geometry to the
  *            displayed size (1088x480 px at 138x61 mm, view area the full
  *            frame) and the phone renders its cluster map at that size. The
- *            safe area, where the phone keeps its guidance UI, is the part of
- *            the frame the gauges and native readouts leave visible (504x368
- *            at 286,72). `--res WxH` picks another pixel size at the same
- *            physical size, `--safe` another safe area; `--res stock`, and
- *            `--panel mid`, keep the build's stock geometry.
+ *            safe area, where the phone keeps its guidance UI and centres its
+ *            car arrow, is a narrow strip down the middle of the map's
+ *            visible part (8x368 at 534,72), so every navigation app puts
+ *            its arrow in the middle; on a build without the ShowUI URL edit,
+ *            where the phone draws its full cluster page, the part of the
+ *            map the gauges leave visible (504x368 at 286,72). `--res WxH`
+ *            picks another pixel size at the same physical size, `--safe`
+ *            another safe area; `--res stock`, and `--panel mid`, keep the
+ *            build's stock geometry.
  *
  *   mapurl   the cluster display's initial URL. CarPlay hands the phone an
  *            empty initial URL for the cluster display, so the phone streams
@@ -51,19 +56,41 @@
  *            replaces and a revert restores.
  *   showui   the URL the ShowUI command sends the phone when CarPlay starts
  *            the cluster stream: `maps:/car/instrumentcluster` as built,
- *            `maps:/car/instrumentcluster?showETA=yes` patched, so Apple Maps
- *            and Google Maps draw their arrival-time card on the cluster map
- *            during a route. Two sites: the log text of that ShowUI call's
- *            result check, cut to `mCinemoCarPlay->ShowUI(` followed by the
- *            URL, and requestStream's 11 bytes reading the cluster display's
- *            URL for ShowUI, rewritten to load the URL. Applied in every
- *            mode on a build where it is found; a build where it is not, or
- *            one that adds carplay.conf's SHOW_UI_OPTIONS to the URL itself,
- *            gets the other edits without it.
+ *            `maps:/car/instrumentcluster/map` patched, the map alone, so
+ *            the phone draws no manoeuvre card or arrival time of its own on
+ *            the cluster map (the tool's turn card shows both). Two sites:
+ *            the log text of that ShowUI call's result check, cut to
+ *            `mCinemoCarPlay->ShowUI(` followed by the URL, and
+ *            requestStream's 11 bytes reading the cluster display's URL for
+ *            ShowUI, rewritten to load the URL. Applied in every mode on a
+ *            build where it is found; a build where it is not, or one that
+ *            adds carplay.conf's SHOW_UI_OPTIONS to the URL itself, gets the
+ *            other edits without it. Both sites holding the URL with
+ *            `?showETA=yes` that releases 0.10.4 to 0.14.31 patched with
+ *            read as `eta`, which the patch replaces and a revert restores.
+ *   fps      the most frames a second CarPlay lets the phone send the
+ *            cluster display (Cinemo's `maxFPS`): the constant every display
+ *            is described with (60) as built, 30 patched, the most the
+ *            cluster map is updated a second: it asks the phone for at most
+ *            30 to save the Wi-Fi the phone shares with CarPlay's audio;
+ *            whether a phone keeps to it is up to the phone. One site: the cluster display builder's 7 bytes reading
+ *            the constant, rewritten to load 30. Applied in every mode on a
+ *            build where it is found; a build where it is not gets the other
+ *            edits without it.
  *
  *            The two sites of the map URL or the ShowUI URL edit holding
  *            different forms, or one written and not the other, read as
  *            unrecognised, like another edit's site that reads as neither.
+ *
+ * Where carplay and Cinemo's CarPlay library (CINEMO_CP) have what
+ * cinemo_cp_locate.js looks for, and the plan advertises the default
+ * geometry, the plan also holds a cp-size line: the cluster display then
+ * takes its geometry from patchd's map-size file (MAP_SIZE_FILE), carplay
+ * sets up its info again when that geometry changes, and a session running
+ * ends (PATCH.md "Map size at runtime"). The line names the file, the
+ * library's build-id and what the locator found, never a size, so the plan
+ * is the same whatever size is in effect. Otherwise the line is left out
+ * and the plan is as it was before.
  *
  * The sites are found in each build by carplay_locate.js; a build where one
  * of the first four is not found, or reads as neither stock nor this patch,
@@ -80,16 +107,18 @@
  *
  * Node 8.16.2 on the unit, no dependencies.
  *
- *   carplay_patch.js status  [--target <file>] [--coding <shm>]
- *   carplay_patch.js probe   [<file>]
- *   carplay_patch.js plan    --panel high|mid [--sink <url> | --capture <fifo>] [--res WxH|stock] [--safe WxH+X+Y|full] --out <file> [--target <file>] [--coding <shm>] [--unproven]
+ *   carplay_patch.js status  [--target <file>] [--kombi <dir>]   (its report: line, patch_report.js)
+ *   carplay_patch.js probe   [<file>] [--cinemo-cp <lib>]
+ *   carplay_patch.js plan    --panel high|mid [--sink <url> | --capture <fifo>] [--res WxH|stock] [--safe WxH+X+Y|full] --out <file> [--target <file>]
+ *                            [--kombi <dir>] [--cinemo-cp <lib>] [--unproven]
  *   carplay_patch.js overlay --plan <file> [--target <file>]
  *   carplay_patch.js revert  [--target <file>] [--yes] [--drop-backup]
  *   carplay_patch.js verify  [--target <file>]
  *
- * Default target /usr/bin/carplay, coding $WOC_CODING or
- * /dev/shm/rawcodingdata. status, probe, plan, overlay and verify only read
- * the file.
+ * Default target /usr/bin/carplay, the cluster coding from $WOC_KOMBI or
+ * /run/variant/kombi (coding.js). --coding, which the records of releases up
+ * to 0.14.28 hold in their arguments, is accepted and ignored. status, probe, plan, overlay and verify
+ * only read the file.
  */
 'use strict';
 
@@ -100,12 +129,14 @@ var locator = require('./carplay_locate.js');
 var headUnit = require('./head_unit.js');
 var record = require('./patch_record.js');
 var fileMode = require('./file_mode.js');
+var report = require('./patch_report.js');
 
 function latin1(s) { return Buffer.from(s, 'latin1').toString('hex'); }
 
 var MAP_URL = locator.MAP_URL;
 var ETA_URL = locator.MAP_URL_FORMS.filter(function (f) { return f.name === 'eta'; })[0].url;
 var SHOWUI_URL = locator.SHOWUI_URL;
+var SHOWUI_ETA_URL = locator.SHOWUI_ETA_URL;
 
 /* The shipped bytes of builds an earlier release of this tool patched in
  * the file, by GNU build-id, kept only to put such a patch back when its
@@ -145,14 +176,24 @@ var SHIPPED = {
  * pixel. Every geometry this tool writes has this physical size, which tells
  * it from a build's stock geometry. */
 var RES_DEFAULT = { w: 1088, h: 480, mmw: 138, mmh: 61 };
-/* The default safe area in the 1088x480 frame (PATCH.md "Safe area"): x
- * from BMW's own IC_MID safe area (which lies inside the map area), y from
- * below the native model badge. Other --res sizes scale it. The
- * safe area 0.10.6 wrote (476x306 at 306,72) reads as patched, and the patch
- * rewrites it. */
-var SAFE_DEFAULT = { x: 286, y: 72, w: 504, h: 368 };
+/* The default safe areas (safe_area.js): a safe area an earlier release
+ * wrote (504x368 at 286,72 on a build with the ShowUI URL edit; 476x306 at
+ * 306,72 by 0.10.6) reads as patched, and the patch writes the default in
+ * its place. */
+var safeArea = require('./safe_area.js');
 var EDITS = ['variant', 'sink', 'selfstart', 'res'];
 var URL_EDITS = ['mapurl', 'showui'];
+/* The edits a build may lack: the URL edits and the max FPS. */
+var OPTIONAL = URL_EDITS.concat(['fps']);
+/* Cinemo's CarPlay library carplay loads, and the file patchd keeps the
+ * cluster map size in (patchd.js MAP_SIZE_FILE, map_size.js fileText). A
+ * plan with a cp-size line is record version RECORD_CP_SIZE (inmem.js),
+ * which releases before this one do not arm: their libwocpatch.so refuses
+ * the line, and with it the plan. */
+var CINEMO_CP = process.env.WOC_CINEMO_CP || '/usr/lib/cinemo/libNmeCarPlay.so';
+var MAP_SIZE_FILE = process.env.WOC_MAP_SIZE_FILE || '/run/woc-preload/map-size';
+var RECORD_CP_SIZE = 4;
+var cpLocate = require('./cinemo_cp_locate.js');
 
 var hashes = new WeakMap();
 function sha256(buf) {
@@ -162,10 +203,9 @@ function sha256(buf) {
 function die(msg) { process.stderr.write('error: ' + msg + '\n'); process.exit(1); }
 function hex(n) { return '0x' + n.toString(16); }
 
-/* The cluster coding, read and judged by coding.js: {variant} or {err}, and
- * why the patch cannot work with it (null when it can). */
+/* The cluster coding, read and judged by coding.js (readSettled: {kombi}
+ * or {err}), and why the patch cannot work with it (null when it can). */
 var coding = require('./coding.js');
-var readCoding = coding.readCoding;
 var codingRefusal = coding.codingRefusal;
 
 /* The record of a patch has run healthy on this car: a patch record saying
@@ -227,21 +267,30 @@ function mapUrlState(m) {
 }
 function mapUrlOurs(s) { return s.state === 'patched' || s.state === 'eta'; }
 
-/* 'original' or 'patched' (SHOWUI_URL) when both sites read stock or both
- * patched; 'unknown' when they differ or one holds a mix of the two (a write
- * of ours cut short), which only the whole backup restores; 'absent' with
- * why when the locator does not find it (na: the build adds carplay.conf's
- * options itself): the edit is then left alone. sites: [offset, hex the
- * edit writes] of each. */
+/* 'original', 'patched' (SHOWUI_URL) or 'eta' (SHOWUI_ETA_URL) when both
+ * sites read stock or both hold that form; 'unknown' when they differ or one
+ * holds a mix of stock and patched bytes (a write of ours cut short), which
+ * only the whole backup restores; 'absent' with why when the locator does
+ * not find it (na: the build adds carplay.conf's options itself): the edit
+ * is then left alone. sites: [offset, hex the edit writes] of each. */
 function showUiState(m) {
     if (!m.ok) return { state: 'absent', reason: m.reason, na: !!m.na };
     var sites = [[m.str, m.strBytes], [m.call, m.callBytes]];
-    if (m.strIs !== m.callIs || m.strIs === 'mixed') return { state: 'unknown', reason: 'ShowUI URL: partly patched', sites: sites };
-    return { state: m.strIs === 'stock' ? 'original' : 'patched', sites: sites };
+    if ((m.strIs === 'eta' ? 'patched' : m.strIs) !== m.callIs || m.strIs === 'mixed') return { state: 'unknown', reason: 'ShowUI URL: partly patched', sites: sites };
+    return { state: m.strIs === 'stock' ? 'original' : m.strIs, sites: sites };
+}
+function showUiOurs(s) { return s.state === 'patched' || s.state === 'eta'; }
+
+/* 'original' or 'patched' (CLUSTER_FPS) as the site reads, or 'absent'
+ * with why when the locator does not find it: the edit is then left alone.
+ * sites: [offset, hex the edit writes]; stockFps: the build's constant. */
+function fpsState(m) {
+    if (!m.ok) return { state: 'absent', reason: m.reason };
+    return { state: m.is === 'stock' ? 'original' : 'patched', sites: [[m.site, m.patchedBytes]], stockFps: m.stockFps };
 }
 
 /* The URL edits' states (`c` classified): ours when any holds our bytes. */
-function urlsOurs(c) { return mapUrlOurs(c.mapurl) || c.showui.state === 'patched'; }
+function urlsOurs(c) { return mapUrlOurs(c.mapurl) || showUiOurs(c.showui); }
 
 function selfstartState(buf, s) {
     if (!s.ok) return { state: 'unknown', reason: s.reason };
@@ -288,14 +337,15 @@ function classify(buf) {
     var loc = locator.locate(buf);
     if (!loc.elf) return { ok: false, reason: loc.reason, loc: loc, size: buf.length };
     return { ok: true, loc: loc, size: buf.length, variant: variantState(buf, loc.variant), sink: sinkState(buf, loc.sink),
-             selfstart: selfstartState(buf, loc.selfstart), res: resState(buf, loc.res), mapurl: mapUrlState(loc.mapurl), showui: showUiState(loc.showui) };
+             selfstart: selfstartState(buf, loc.selfstart), res: resState(buf, loc.res), mapurl: mapUrlState(loc.mapurl), showui: showUiState(loc.showui),
+             fps: fpsState(loc.fps) };
 }
 
 /* Why the patcher does not recognise the build: [] when every edit is found
  * and reads as stock or as this patch. */
 function unrecognised(c) {
     if (!c.ok) return [c.reason];
-    return EDITS.concat(URL_EDITS).filter(function (e) { return c[e].state === 'unknown'; }).map(function (e) { return c[e].reason; });
+    return EDITS.concat(OPTIONAL).filter(function (e) { return c[e].state === 'unknown'; }).map(function (e) { return c[e].reason; });
 }
 function brief(reasons) { return reasons[0] + (reasons.length > 1 ? ' (+' + (reasons.length - 1) + ' more)' : ''); }
 
@@ -306,13 +356,13 @@ function notPristine(c) {
     var bad = unrecognised(c);
     if (bad.length) return brief(bad);
     var edited = EDITS.filter(function (e) { return c[e].state !== 'original'; }).concat(mapUrlOurs(c.mapurl) ? ['mapurl'] : [],
-        c.showui.state === 'patched' ? ['showui'] : []);
+        showUiOurs(c.showui) ? ['showui'] : [], c.fps.state === 'patched' ? ['fps'] : []);
     return edited.length ? edited.join(', ') + ' edited' : null;
 }
 
 function oursIn(c) {
     return c.ok && (c.variant.state === 'patched' || c.sink.state === 'redirected' || c.selfstart.state === 'patched' || c.res.state === 'patched' ||
-        urlsOurs(c) || c.mapurl.state === 'unknown' || c.showui.state === 'unknown');
+        urlsOurs(c) || c.mapurl.state === 'unknown' || c.showui.state === 'unknown' || c.fps.state === 'patched');
 }
 
 function label(c) {
@@ -327,11 +377,12 @@ function located(loc) {
 }
 
 /* The byte ranges the edits write in the classified image `c`, the URL
- * edits' where the locator finds them: the patch changes only these, and revert
- * restores only these, so changes another tool made elsewhere stay. */
+ * and max FPS edits' where the locator finds them: the patch changes only
+ * these, and revert restores only these, so changes another tool made
+ * elsewhere stay. */
 function regions(c) {
     var out = located(c.loc);
-    URL_EDITS.forEach(function (e) { if (c[e].sites) out = out.concat(c[e].sites.map(function (s) { return [s[0], s[1].length / 2]; })); });
+    OPTIONAL.forEach(function (e) { if (c[e].sites) out = out.concat(c[e].sites.map(function (s) { return [s[0], s[1].length / 2]; })); });
     return out;
 }
 
@@ -359,7 +410,11 @@ function describe(name, s) {
         : 'PATCHED (the phone streams the cluster map from connect: ' + MAP_URL + ')';
     if (name === 'showui') return s.state === 'absent' ? 'NOT APPLIED (' + s.reason + ')'
         : s.state === 'original' ? 'ORIGINAL (ShowUI asks the phone for ' + locator.ALT_URL + ')'
-        : 'PATCHED (ShowUI asks the phone for ' + SHOWUI_URL + ', with the arrival-time card)';
+        : s.state === 'eta' ? 'PATCHED WITH ETA (ShowUI asks the phone for ' + SHOWUI_ETA_URL + '; the patch writes ' + SHOWUI_URL + ')'
+        : 'PATCHED (ShowUI asks the phone for ' + SHOWUI_URL + ', the map alone)';
+    if (name === 'fps') return s.state === 'absent' ? 'NOT APPLIED (' + s.reason + ')'
+        : s.state === 'original' ? 'ORIGINAL (the phone may send the cluster map ' + s.stockFps + ' frames a second)'
+        : 'PATCHED (the phone may send the cluster map ' + locator.CLUSTER_FPS + ' frames a second)';
     if (name === 'selfstart') return s.state === 'original' ? 'ORIGINAL (waits for NavController; stream never starts)' : 'SELF-START (CarPlay starts the cluster stream itself)';
     return s.state === 'original' ? 'ORIGINAL (IC_HIGH advertises ' + s.res.w + 'x' + s.res.h + ')' : 'PATCHED (IC_HIGH advertises ' + geomText(s.res) + ')';
 }
@@ -372,10 +427,23 @@ function header(target, buf, c) {
     line('version', c.loc.version || 'unknown');
 }
 
-function cmdStatus(target, codingFile) {
-    var buf = readTarget(target), c = classify(buf), cd = readCoding(codingFile);
+/* The build's patch state for the usage statistics (patch_report.js):
+ * every edit classify reads, the first four required. */
+function reportOf(buf, c) {
+    var names = c.ok ? Object.keys(c).filter(function (k) { return c[k] && typeof c[k].state === 'string'; }) : EDITS;
+    return report.entry('carplay', c.loc, sha256(buf), names.map(function (e) {
+        var s = c.ok ? c[e] : null;
+        if (!s) return [e, 'other', c.reason];
+        if (s.state === 'unknown' || (s.state === 'absent' && EDITS.indexOf(e) >= 0)) return [e, 'refused', s.reason];
+        return s.state === 'absent' ? [e, 'skipped', s.reason] : [e, 'applied'];
+    }), c.ok && !unrecognised(c).length);
+}
+
+function cmdStatus(target, kombiDir) {
+    var buf = readTarget(target), c = classify(buf), cd = coding.readSettled(kombiDir);
     header(target, buf, c);
-    line('coding', cd.err ? 'unreadable (' + cd.err + ')' : 'KI_KOMBI_VARIANT ' + cd.variant);
+    line('report', JSON.stringify(reportOf(buf, c)));
+    line('coding', coding.statusText(cd));
     var p;
     try { p = restorePlan(target, buf, c); } catch (e) { p = { err: e.message }; }
     line('restorable', p.err ? 'no (' + p.err + ')' : p.b.other ? 'no (another build: ' + p.b.other + ')' : !p.out.equals(buf) || modeOnly(target, buf, p) ? 'yes' : 'no');
@@ -400,13 +468,37 @@ function cmdStatus(target, codingFile) {
     var why = !bad.length && !bakWhy && notPristine(c);
     line('known', bad.length ? 'NO — ' + brief(bad) : bakWhy ? 'NO — ' + bakWhy
         : why ? 'yes, modified build (' + why + ')' : 'yes, pristine ' + label(c));
-    EDITS.concat(URL_EDITS).forEach(function (e) { line(e, describe(e, c[e])); });
+    EDITS.concat(OPTIONAL).forEach(function (e) { line(e, describe(e, c[e])); });
     line('backup', hasBak ? bak : 'none');
 }
 
+/* The plan's cp-size line for carplay `buf` (classified as `c`), advertising
+ * `wantRes`, with Cinemo's CarPlay library at `lib`: { line, build } or
+ * { why }. Only a plan advertising the default geometry for the build
+ * (map_size.js's with no request) has one: the line's hook writes the
+ * file's over it. */
+function cpSize(buf, c, wantRes, lib) {
+    var d = resFor('high', undefined, undefined, c.showui.state !== 'absent');
+    if (!wantRes) return { why: 'the plan advertises carplay\'s stock geometry' };
+    if (resKey(wantRes) !== resKey(d)) return { why: 'the plan advertises ' + geomText(wantRes) + ', not the default ' + geomText(d) };
+    var lb, l, k;
+    try { lb = fs.readFileSync(lib); } catch (e) { return { why: 'cannot read ' + lib }; }
+    try { l = cpLocate.lib(lb); } catch (e) { return { why: lib + ': locator failed: ' + e.message }; }
+    if (!l.ok) return { why: lib + ': ' + l.reason };
+    if (!l.buildId) return { why: lib + ': no build-id' };
+    try { k = cpLocate.carplay(buf, c.loc.res); } catch (e) { return { why: 'carplay: locator failed: ' + e.message }; }
+    if (!k.ok) return { why: 'carplay: ' + k.reason };
+    if (k.infoSlot !== l.info) return { why: 'carplay calls SetInitialInfoResponse as slot ' + k.infoSlot + ', ' + lib + ' has it at ' + l.info };
+    if (!/^\/[^\s\0]{1,126}$/.test(MAP_SIZE_FILE) || /\/$/.test(MAP_SIZE_FILE)) return { why: 'the map-size file ' + MAP_SIZE_FILE + ' is not an absolute path that fits' };
+    function h(n) { return n.toString(16); }
+    return { build: l.buildId, line: ['cp-size', MAP_SIZE_FILE, l.buildId, l.info, l.connect, l.bye, h(l.busy), h(k.tail), k.tailBytes, h(k.reconf), k.reconfBytes,
+        h(k.get), k.getBytes, h(k.set), k.setBytes, h(k.d), h(k.carplay), h(k.collector), h(k.possible)].join(' ') };
+}
+
 /* Where each edit sits and how it reads, and whether the patcher can patch
- * this build. Read-only. */
-function cmdProbe(target) {
+ * this build; with the library at `lib`, the cp-size line a plan of the
+ * default geometry holds. Read-only. */
+function cmdProbe(target, lib) {
     var buf = readTarget(target), c = classify(buf), loc = c.loc;
     header(target, buf, c);
     if (!c.ok) { line('patchable', 'no — ' + c.reason); return; }
@@ -423,10 +515,14 @@ function cmdProbe(target) {
             hex(loc.mapurl.lea) + ' (display builder ' + hex(loc.mapurl.builder) + '): ',
         showui: loc.showui.ok && 'log text ' + hex(loc.showui.str) + ' (' + loc.showui.len + ' bytes), call site ' + hex(loc.showui.call) + ' (' +
             loc.showui.callLen + ' bytes, requestStream ' + hex(loc.showui.requestStream) + ', URL getter ' + hex(loc.showui.getter) + '): ',
+        fps: loc.fps.ok && 'call site ' + hex(loc.fps.site) + ' (' + loc.fps.len + ' bytes, display builder ' + hex(loc.fps.builder) + ', getter ' +
+            hex(loc.fps.getter) + ', constant ' + hex(loc.fps.constant) + ', display configuration ' + hex(loc.fps.ctor) + '): ',
     };
-    EDITS.concat(URL_EDITS).forEach(function (e) { line(e, (at[e] || '') + describe(e, c[e])); });
+    EDITS.concat(OPTIONAL).forEach(function (e) { line(e, (at[e] || '') + describe(e, c[e])); });
     var bad = unrecognised(c);
     line('patchable', bad.length ? 'no — ' + bad.join('; ') : 'yes');
+    var cs = bad.length ? { why: 'not patchable' } : cpSize(buf, c, resFor('high', undefined, undefined, c.showui.state !== 'absent'), lib);
+    line('cp-size', cs.line ? lib + ' build-id ' + cs.build + ': ' + cs.line.split(' ').slice(3).join(' ') : 'not planned (' + cs.why + ')');
 }
 
 /* The sink URL a --capture/--sink patch writes, or undefined for the stock AVB
@@ -447,8 +543,9 @@ function sinkUrlFor(capture, sink) {
  * geometry (--res stock and the mid panel; the mid builder is never
  * rewritten). The high panel advertises this tool's display size: --res WxH,
  * or the default, at the map area's physical size, with the default safe
- * area scaled to that size, --safe WxH+X+Y, or --safe full (the whole frame). */
-function resFor(panel, res, safe) {
+ * area for that size (safe_area.js: mapAlone, the build's ShowUI URL edit
+ * written), --safe WxH+X+Y, or --safe full (the whole frame). */
+function resFor(panel, res, safe, mapAlone) {
     if (res !== undefined && panel !== 'high') die('--res rewrites the IC_HIGH geometry; it goes with --panel high');
     if (safe !== undefined && (panel !== 'high' || res === 'stock')) die('--safe sets the safe area of the advertised size; it goes with --panel high, not --res stock');
     if (panel !== 'high' || res === 'stock') return null;
@@ -460,20 +557,17 @@ function resFor(panel, res, safe) {
         if (w < 16 || w > 1920 || h < 16 || h > 1080 || (w % 2) !== 0 || (h % 2) !== 0)
             die('--res ' + res + ' out of range: width 16..1920, height 16..1080, both even (H.264)');
     }
-    /* The default safe area's edges, scaled from the default size. */
-    var d = SAFE_DEFAULT, dw = RES_DEFAULT.w, dh = RES_DEFAULT.h;
-    var x0 = Math.round(d.x * w / dw), x1 = Math.round((d.x + d.w) * w / dw);
-    var y0 = Math.round(d.y * h / dh), y1 = Math.round((d.y + d.h) * h / dh);
-    var g = { w: w, h: h, mmw: RES_DEFAULT.mmw, mmh: RES_DEFAULT.mmh, safew: x1 - x0, safeh: y1 - y0, safex: x0, safey: y0 };
+    var d = safeArea.defaultSafe(w, h, mapAlone);
+    var g = { w: w, h: h, mmw: RES_DEFAULT.mmw, mmh: RES_DEFAULT.mmh, safew: d.safew, safeh: d.safeh, safex: d.safex, safey: d.safey };
     if (safe === 'full') {
         g.safew = w; g.safeh = h; g.safex = 0; g.safey = 0;
     } else if (safe !== undefined) {
         var sm = /^([0-9]+)x([0-9]+)\+([0-9]+)\+([0-9]+)$/.exec(safe || '');
-        if (!sm) die('--safe needs WxH+X+Y (e.g. 504x368+286+72) or "full"');
+        if (!sm) die('--safe needs WxH+X+Y (e.g. 8x368+534+72) or "full"');
         g.safew = parseInt(sm[1], 10); g.safeh = parseInt(sm[2], 10);
         g.safex = parseInt(sm[3], 10); g.safey = parseInt(sm[4], 10);
-        if (g.safew < 16 || g.safeh < 16 || g.safex + g.safew > w || g.safey + g.safeh > h)
-            die('--safe ' + safe + ' out of range: at least 16x16, inside the ' + w + 'x' + h + ' frame');
+        if (g.safew < 8 || g.safeh < 16 || g.safex + g.safew > w || g.safey + g.safeh > h)
+            die('--safe ' + safe + ' out of range: at least 8x16, inside the ' + w + 'x' + h + ' frame');
     }
     return g;
 }
@@ -492,8 +586,8 @@ function checkedBackup(target, pre) {
 /* The most bytes a binary may differ in from its backup and still count as
  * the backup's build when either lacks a GNU build-id: the edits' bytes
  * (variant 4, sink 59, self-start 5, geometry 4 x 8, map URL 55 + 7, ShowUI
- * URL 64 + 11), twice over. */
-var SAME_BUILD_MAX_DIFF = 2 * (4 + 59 + 5 + 4 * 8 + 55 + 7 + 64 + 11);
+ * URL 64 + 11, max FPS 7), twice over. */
+var SAME_BUILD_MAX_DIFF = 2 * (4 + 59 + 5 + 4 * 8 + 55 + 7 + 64 + 11 + 7);
 
 /* Whether a restore plan's backup is of a build a car software update
  * replaced (by the target's build-id). */
@@ -537,9 +631,9 @@ function urlsLeft(cur, bc) {
     if (m && m.ok) out = [[m.slot, 'slotBytes'], [m.lea, 'leaBytes']].filter(function (s) {
         return m.forms.some(function (f) { return cur.toString('hex', s[0], s[0] + f[s[1]].length / 2) === f[s[1]]; });
     }).map(function (s) { return [s[0], m[s[1]].length / 2]; });
-    if (u && u.ok) out = out.concat([[u.str, u.strBytes], [u.call, u.callBytes]].filter(function (s) {
-        return cur.toString('hex', s[0], s[0] + s[1].length / 2) === s[1];
-    }).map(function (s) { return [s[0], s[1].length / 2]; }));
+    if (u && u.ok) out = out.concat([[u.str, [u.strBytes, u.strEtaBytes]], [u.call, [u.callBytes]]].filter(function (s) {
+        return s[1].some(function (b) { return cur.toString('hex', s[0], s[0] + b.length / 2) === b; });
+    }).map(function (s) { return [s[0], s[1][0].length / 2]; }));
     return out;
 }
 
@@ -578,7 +672,7 @@ function restorePlan(target, cur, c) {
 /* The edited image of `buf` (classified as `c`; `orig`, the pristine
  * original of its build, whose stock geometry `--res stock` and the mid
  * panel write back): { out, changed (what each changed region is for),
- * writes ({ mapurl, showui, res }: what the edit leaves written), wrong (why
+ * writes ({ mapurl, showui, fps, res }: what the edit leaves written), wrong (why
  * the edited image does not read as exactly the requested state, at the
  * same sites, changed only in the edit regions; null when it does) }. The
  * in-memory plan (plan) comes from here. */
@@ -617,10 +711,11 @@ function edited(buf, c, orig, panel, sinkUrl, wantRes) {
         put(resText, o, wantRes ? resBuf.slice(i * 8, i * 8 + 8) : orig.slice(o, o + 8));
     });
 
-    /* The URL edits, in every mode, where the build has them. */
-    var writes = { mapurl: c.mapurl.state !== 'absent', showui: c.showui.state !== 'absent', res: wantRes };
+    /* The URL and max FPS edits, in every mode, where the build has them. */
+    var writes = { mapurl: c.mapurl.state !== 'absent', showui: c.showui.state !== 'absent', fps: c.fps.state !== 'absent', res: wantRes };
     if (writes.mapurl) c.mapurl.sites.forEach(function (s) { put('map URL -> ' + MAP_URL, s[0], Buffer.from(s[1], 'hex')); });
     if (writes.showui) c.showui.sites.forEach(function (s) { put('ShowUI URL -> ' + SHOWUI_URL, s[0], Buffer.from(s[1], 'hex')); });
+    if (writes.fps) c.fps.sites.forEach(function (s) { put('max FPS -> ' + locator.CLUSTER_FPS, s[0], Buffer.from(s[1], 'hex')); });
 
 
     /* The edited image must read as exactly the requested state, at the same
@@ -632,6 +727,7 @@ function edited(buf, c, orig, panel, sinkUrl, wantRes) {
         : cc.res.state !== (wantRes ? 'patched' : 'original') ? 'resolution'
         : cc.mapurl.state !== (writes.mapurl ? 'patched' : 'absent') ? 'map URL'
         : cc.showui.state !== (writes.showui ? 'patched' : 'absent') ? 'ShowUI URL'
+        : cc.fps.state !== (writes.fps ? 'patched' : 'absent') ? 'max FPS'
         : !onlyRegionsDiffer(buf, out, regions(c)) ? 'bytes outside the edit regions' : null;
     return { out: out, changed: changed, writes: writes, wrong: wrong };
 }
@@ -682,7 +778,7 @@ function cmdRevert(target, yes, force, dropBackup) {
     if (!yes) die('pass --yes to proceed');
     writeInPlace(target, out);
     var after = readTarget(target), ca = regionWise ? classify(after) : null;
-    if (!after.equals(out) || (ca && (!ca.ok || urlsOurs(ca) || unrecognised(ca).length || urlsLeft(after, p.bc).length ||
+    if (!after.equals(out) || (ca && (!ca.ok || urlsOurs(ca) || ca.fps.state === 'patched' || unrecognised(ca).length || urlsLeft(after, p.bc).length ||
         EDITS.some(function (e) { return ca[e].state !== 'original'; })))) die('restore verification failed');
     record.ensure(target, revRec);
     process.stdout.write(after.equals(orig) ? 'restored OK. sha256 now ' + b.hash + '\n'
@@ -709,7 +805,8 @@ function cmdVerify(target) {
         ', self-start ' + (c.selfstart.state === 'patched' ? 'on' : 'off') +
         ', res ' + (c.res.state === 'patched' ? c.res.res.w + 'x' + c.res.res.h : 'stock') +
         ', map URL ' + (c.mapurl.state === 'patched' ? 'on' : c.mapurl.state === 'eta' ? 'on with ETA' : c.mapurl.state === 'original' ? 'off' : 'n/a') +
-        ', ShowUI URL ' + (c.showui.state === 'patched' ? 'with ETA' : c.showui.state === 'original' ? 'stock' : 'n/a') + '\n');
+        ', ShowUI URL ' + (c.showui.state === 'patched' ? 'map' : c.showui.state === 'eta' ? 'with ETA' : c.showui.state === 'original' ? 'stock' : 'n/a') +
+        ', max FPS ' + (c.fps.state === 'patched' ? locator.CLUSTER_FPS : c.fps.state === 'original' ? 'stock' : 'n/a') + '\n');
 }
 
 function fsyncFile(path) {
@@ -747,7 +844,7 @@ function repairMode(target, yes) {
 /* The names of the regions regions(c) lists, in its order. */
 function regionNames(c) {
     var out = ['variant', 'sink', 'selfstart', 'res-mm', 'res-px', 'res-safe1', 'res-safe2'];
-    URL_EDITS.forEach(function (e) { if (c[e].sites) c[e].sites.forEach(function (s, i) { out.push(e + '-' + (i + 1)); }); });
+    OPTIONAL.forEach(function (e) { if (c[e].sites) c[e].sites.forEach(function (s, i) { out.push(e + '-' + (i + 1)); }); });
     return out;
 }
 
@@ -756,16 +853,18 @@ function regionNames(c) {
  * the bytes `out` holds (the same where the edit leaves the region stock,
  * as the sink in the avb mode: the library checks it, and patchd's memory
  * check tells a process running another mode's sink apart). Each region
- * lies in one file-backed PT_LOAD part. { text, edits (the regions that
- * change) } or { err }. */
-function planText(buf, out, c) { return planOf(buf, out, regions(c), regionNames(c), c.loc.buildId); }
+ * lies in one file-backed PT_LOAD part; then each of `extra` (the cp-size
+ * line). { text, edits (the regions that change) } or { err }. */
+function planText(buf, out, c, extra) { return planOf(buf, out, regions(c), regionNames(c), c.loc.buildId, [], extra); }
 
 /* The plan of the edit regions rs ([[offset, length]], named by `names`)
  * between `buf` and its edited image `out`, for the build `id` (aapd's
  * plan is made here too), with a `redirect <from> <to>` line for each of
  * `redirects` ([[from, to]], absolute paths: a read of `from` opens `to`
- * once the edits are applied). { text, edits } or { err }. */
-function planOf(buf, out, rs, names, id, redirects) {
+ * once the edits are applied) and then each of `extra` (whole lines of
+ * another kind: aapd's aa-size, carplay's cp-size). { text, edits } or
+ * { err }. */
+function planOf(buf, out, rs, names, id, redirects, extra) {
     var elf = locator.elf.parseElf(buf), lines = ['wocplan 1', 'build-id ' + id], edits = [];
     if (!elf.load || !id) return { err: 'no ELF load segments or no build-id' };
     for (var i = 0; i < rs.length; i++) {
@@ -780,6 +879,10 @@ function planOf(buf, out, rs, names, id, redirects) {
     for (var r = 0; redirects && r < redirects.length; r++) {
         if (!redirects[r].every(function (f) { return /^\/[^\s\0]{1,126}$/.test(f); })) return { err: 'redirect ' + redirects[r].join(' ') + ': not two absolute paths' };
         lines.push('redirect ' + redirects[r].join(' '));
+    }
+    for (var x = 0; extra && x < extra.length; x++) {
+        if (!/^[a-z-]+( [^\s\0]+)+$/.test(extra[x])) return { err: 'not a plan line: ' + extra[x] };
+        lines.push(extra[x]);
     }
     lines.push('end ' + rs.length);
     return { text: lines.join('\n') + '\n', edits: edits };
@@ -809,8 +912,9 @@ function againstPlan(cur, orig, text) {
 }
 
 /* `buf` with the plan laid over it, as the process the plan is applied to
- * sees it, with the plan's edit names and redirects, or { err } when the
- * plan is not for this build or a site does not read stock. */
+ * sees it, with the plan's edit names, redirects, aa-size and cp-size lines
+ * (aaSize, cpSize, null without one), or { err } when the plan is not for
+ * this build or a site does not read stock. */
 function overlay(buf, text) {
     var p = parsePlan(text), elf = locator.elf.parseElf(buf);
     if (p.err) return { err: 'plan: ' + p.err };
@@ -824,36 +928,41 @@ function overlay(buf, text) {
         if (!buf.slice(off, off + e.stock.length).equals(e.stock)) return { err: e.name + ' does not read as the plan\'s stock bytes' };
         e.patched.copy(out, off);
     }
-    return { buf: out, edits: p.edits.map(function (e) { return e.name; }), redirects: p.redirects };
+    return { buf: out, edits: p.edits.map(function (e) { return e.name; }), redirects: p.redirects, aaSize: p.aaSize, cpSize: p.cpSize };
 }
 
 /* `plan`: the patch, as a plan for libwocpatch.so, made from
  * the file on disk, which must be the pristine build (it is what the
  * process maps) and stays as it is. Checks: the head unit, the coding
- * (aapd_patch.js codingRefusal: KI_KOMBI_VARIANT 7, or one that cannot be
- * read, planned as 7), the locator: every edit site found and
+ * (coding.js codingRefusal: high_4_1, or one that cannot be read, planned
+ * as high_4_1), the locator: every edit site found and
  * verified, on any build. --unproven, which earlier releases' records
- * pass, changes nothing. Writes the plan to `outFile` by rename and prints
- * one JSON line: build, version, sha256, size, edits, coding ('ok',
- * 'unreadable'), variant (the coding read, null when unreadable), writes,
- * planSha256. */
-function cmdPlan(target, panel, capture, sink, res, safe, codingFile, outFile) {
+ * pass, changes nothing. With Cinemo's CarPlay library at `lib` located,
+ * the plan's cp-size line (cpSize). Writes the plan to `outFile` by rename
+ * and prints one JSON line: build, version, sha256, size, edits, coding
+ * ('ok', 'unreadable'), variant (the coding's KI_KOMBI_VARIANT, coding.js
+ * NUMBER; null when unreadable), writes, planSha256, and with a cp-size
+ * line record (RECORD_CP_SIZE); cpSize ({build, lib}: the library the line
+ * names, or null) and cpSizeWhy (why there is none, or null). */
+function cmdPlan(target, panel, capture, sink, res, safe, kombiDir, outFile, lib) {
     var hu = headUnit.refused();
     if (hu) die('refusing: ' + hu);
     if (!outFile) die('plan needs --out <file>');
     if (panel !== 'high' && panel !== 'mid') die('--panel must be high or mid');
-    var coding = readCoding(codingFile), codingBad = codingRefusal(coding);
+    var cd = coding.readSettled(kombiDir), codingBad = codingRefusal(cd);
     if (codingBad) die('refusing: ' + codingBad);
-    var wantRes = resFor(panel, res, safe);
     var sinkUrl = sinkUrlFor(capture, sink);
     if (sinkUrl !== undefined && Buffer.byteLength(sinkUrl, 'latin1') > locator.SINK_STOCK.length) die('sink URL too long');
     var buf = readTarget(target), c = classify(buf), bad = unrecognised(c);
     if (bad.length) die('refusing: ' + bad.join('; '));
     var why = notPristine(c);
     if (why) die('in memory needs the pristine build on disk: ' + why);
+    /* the default safe area for what the plan asks the phone for */
+    var wantRes = resFor(panel, res, safe, c.showui.state !== 'absent');
     var e = edited(buf, c, buf, panel, sinkUrl, wantRes);
     if (e.wrong) die('refusing: the edited image does not verify (' + e.wrong + ')');
-    var p = planText(buf, e.out, c);
+    var cs = cpSize(buf, c, wantRes, lib);
+    var p = planText(buf, e.out, c, cs.line ? [cs.line] : []);
     if (p.err) die('refusing: ' + p.err);
     var o = overlay(buf, p.text);
     if (o.err || !o.buf.equals(e.out)) die('refusing: the plan does not reproduce the edited image (' + (o.err || 'bytes differ') + ')');
@@ -861,9 +970,11 @@ function cmdPlan(target, panel, capture, sink, res, safe, codingFile, outFile) {
     fs.writeFileSync(tmp, p.text, { mode: 0o644 });
     fsyncFile(tmp);
     fs.renameSync(tmp, outFile);
-    process.stdout.write(JSON.stringify({ build: c.loc.buildId, version: c.loc.version ? 'carplay ' + c.loc.version : label(c), sha256: sha256(buf), size: buf.length, edits: p.edits,
-        coding: coding.err ? 'unreadable' : 'ok', variant: coding.err ? null : coding.variant, writes: { mapurl: e.writes.mapurl, showui: e.writes.showui, res: e.writes.res ? resKey(e.writes.res) : null },
-        planSha256: sha256(Buffer.from(p.text)) }) + '\n');
+    var sum = { build: c.loc.buildId, version: c.loc.version ? 'carplay ' + c.loc.version : label(c), sha256: sha256(buf), size: buf.length, edits: p.edits,
+        coding: cd.err ? 'unreadable' : 'ok', variant: cd.err ? null : coding.NUMBER[cd.kombi], writes: { mapurl: e.writes.mapurl, showui: e.writes.showui, fps: e.writes.fps, res: e.writes.res ? resKey(e.writes.res) : null },
+        planSha256: sha256(Buffer.from(p.text)), cpSize: cs.line ? { build: cs.build, lib: lib } : null, cpSizeWhy: cs.why || null };
+    if (cs.line) sum.record = RECORD_CP_SIZE;
+    process.stdout.write(JSON.stringify(sum) + '\n');
 }
 
 /* `overlay`: the edit lines of `status` for the file with the plan laid
@@ -876,7 +987,9 @@ function cmdOverlay(target, planFile) {
     if (o.err) { line('overlay', 'NO — ' + o.err); return; }
     var c = classify(o.buf);
     if (!c.ok) { line('overlay', 'NO — ' + c.reason); return; }
-    EDITS.concat(URL_EDITS).forEach(function (e) { line(e, describe(e, c[e])); });
+    EDITS.concat(OPTIONAL).forEach(function (e) { line(e, describe(e, c[e])); });
+    /* the map size at runtime: not part of the patch's health */
+    line('cp-size', o.cpSize ? 'FROM THE FILE (' + o.cpSize.file + ', libNmeCarPlay ' + o.cpSize.build + ')' : 'NONE');
     line('edits', o.edits.join(' '));
     line('overlay', 'ok');
 }
@@ -909,10 +1022,12 @@ function parseArgs(argv) {
         else if (t === '--drop-backup') a.dropBackup = true;
         else if (t === '--unproven') a.unproven = true;
         else if (t === '--target') a.target = argv[++i];
-        else if (t === '--coding') a.coding = argv[++i];
+        else if (t === '--kombi') a.kombi = argv[++i];
+        else if (t === '--coding') i++;
         else if (t === '--panel') a.panel = argv[++i];
         else if (t === '--out') a.out = argv[++i];
         else if (t === '--plan') a.plan = argv[++i];
+        else if (t === '--cinemo-cp') a.cinemoCp = argv[++i];
         else if (t === '--capture') {
             /* A missing or flag-shaped value is an error, not "no capture". */
             a.capture = (i + 1 < argv.length && argv[i + 1].indexOf('--') !== 0) ? argv[++i] : null;
@@ -931,14 +1046,14 @@ function main() {
     var a = parseArgs(process.argv.slice(2));
     var cmd = a._[0];
     var target = a.target || '/usr/bin/carplay';
-    var coding = a.coding || process.env.WOC_CODING || '/dev/shm/rawcodingdata';
-    if (cmd === 'status') { cmdStatus(target, coding); line('end', 'complete'); }
-    else if (cmd === 'probe') cmdProbe(a.target || a._[1] || '/usr/bin/carplay');
+    var lib = a.cinemoCp || CINEMO_CP;
+    if (cmd === 'status') { cmdStatus(target, a.kombi); line('end', 'complete'); }
+    else if (cmd === 'probe') cmdProbe(a.target || a._[1] || '/usr/bin/carplay', lib);
     else if (cmd === 'revert') cmdRevert(target, a.yes, a.force, a.dropBackup);
     else if (cmd === 'verify') cmdVerify(target);
-    else if (cmd === 'plan') cmdPlan(target, a.panel, a.capture, a.sink, a.res, a.safe, coding, a.out);
+    else if (cmd === 'plan') cmdPlan(target, a.panel, a.capture, a.sink, a.res, a.safe, a.kombi, a.out, lib);
     else if (cmd === 'overlay') { cmdOverlay(target, a.plan); line('end', 'complete'); }
-    else { process.stderr.write('usage: carplay_patch.js status|probe|revert|verify|plan|overlay [--target <file>] [--coding <shm>] [--panel high|mid] [--capture <fifo> | --sink <url>] [--res WxH|stock] [--safe WxH+X+Y|full] [--unproven] [--yes] [--force] [--drop-backup]\n'); process.exit(2); }
+    else { process.stderr.write('usage: carplay_patch.js status|probe|revert|verify|plan|overlay [--target <file>] [--kombi <dir>] [--panel high|mid] [--capture <fifo> | --sink <url>] [--res WxH|stock] [--safe WxH+X+Y|full] [--cinemo-cp <lib>] [--unproven] [--yes] [--force] [--drop-backup]\n'); process.exit(2); }
 }
 
 /* Whether target holds a change besides our edits, against its original
@@ -957,6 +1072,7 @@ function foreignIn(target, pre) {
 /* edited, classify, resFor and sinkUrlFor: the image an earlier release's
  * apply wrote, for the tests' fixtures. */
 module.exports = { trustedBackup: trustedBackup, SHIPPED: SHIPPED, parsePlan: parsePlan, overlay: overlay, againstPlan: againstPlan, planOf: planOf,
-    foreignIn: foreignIn, edited: edited, classify: classify, resFor: resFor, sinkUrlFor: sinkUrlFor };
+    foreignIn: foreignIn, edited: edited, classify: classify, resFor: resFor, sinkUrlFor: sinkUrlFor, cpSize: cpSize, RECORD_CP_SIZE: RECORD_CP_SIZE,
+    MAP_SIZE_FILE: MAP_SIZE_FILE };
 
 if (require.main === module) main();
