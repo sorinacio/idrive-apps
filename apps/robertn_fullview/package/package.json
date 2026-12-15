@@ -1,6 +1,6 @@
 {
   "name": "robertn_fullview",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Shows the CarPlay or Android Auto map on the whole instrument cluster, with the speed over the left dial and the on-board computer's pages on the right. Needs Maps on cluster.",
   "private": false,
   "main": "javascript/runner.js",

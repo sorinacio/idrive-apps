@@ -5,8 +5,9 @@
  *
  *   node tools/test_package.js
  *
- * Covers: one id and version everywhere, 0.1.0 not released yet (a CHANGELOG
- * with an Unreleased entry); every module the code requires listed in
+ * Covers: one id and version everywhere, 0.1.1 (a test build of the fork,
+ * set by hand: an empty Unreleased over its CHANGELOG entry, then 0.1.0's);
+ * every module the code requires listed in
  * mgu-app.json, and only the SDK names it lists; cluster-render's clients
  * copied unmodified (their license headers kept); the page's components in
  * both descriptions; the tile's icon and its name in every language; the
@@ -32,10 +33,11 @@ const pkg = json('package/package.json');
 const appJson = json('package/rhmiData/application.json').application;
 const shrink = json('package/npm-shrinkwrap.json');
 eq([m.id, m.version, appJson.name, appJson.version, shrink.name, shrink.version],
-    ['robertn_fullview', '0.1.0', pkg.name, pkg.version, pkg.name, pkg.version], 'one id and version everywhere: robertn_fullview 0.1.0');
+    ['robertn_fullview', '0.1.1', pkg.name, pkg.version, pkg.name, pkg.version], 'one id and version everywhere: robertn_fullview 0.1.1');
 eq(pkg.name, 'robertn_fullview', 'the package');
 const changelog = read('package/CHANGELOG.md').replace(/\r/g, '');
-ok(/^# Changelog\n\n## Unreleased\n\n\S/.test(changelog) && !/^## \d/m.test(changelog), 'not released yet: an Unreleased entry, no version');
+ok(/^# Changelog\n\n## Unreleased\n\n## 0\.1\.1\n\n\S[\s\S]*\n## 0\.1\.0\n\n\S/.test(changelog),
+    'its CHANGELOG: an empty Unreleased, then 0.1.1\'s entry and 0.1.0\'s');
 
 /* the modules */
 eq(m.modules[0], 'src/robertn_fullview.js', 'the entry first');
