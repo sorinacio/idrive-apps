@@ -64,7 +64,9 @@ void main() {
 })";
 
 /* block_pack.cpp's colour at a point of the row */
-const char *const kEdgeBlockFragmentShader = R"(#version 100
+std::string edge_block_shader(bool indexed)
+{
+    return std::string(R"(#version 100
 precision highp float;
 uniform sampler2D u_image;
 uniform vec2 u_size;
@@ -81,10 +83,14 @@ vec3 rgb565(float lo, float hi) {
     float g = g_hi * 8.0 + g_lo;
     return vec3(r * (1.0 / 31.0), g * (1.0 / 63.0), b * (1.0 / 31.0));
 }
-vec3 rgb_at(float px, float inv_tx, float ty, float qy, float xmax) {
+)") + (indexed ? crk::kMapLookup : "vec2 map_block(vec2 b) { return b; }") + R"(
+vec3 rgb_at(float px, float inv_tx, float by, float qy, float xmax) {
     float x = clamp(floor(px), 0.0, xmax);
     float blkx = floor(x * 0.25);
     float qx = x - blkx * 4.0;
+    vec2 block = map_block(vec2(blkx, by));
+    blkx = block.x;
+    float ty = (block.y + 0.5) * 4.0 / u_size.y;
     vec4 e = texture2D(u_image, vec2((blkx * 2.0 + 0.5) * inv_tx, ty));
     vec4 s = texture2D(u_image, vec2((blkx * 2.0 + 1.5) * inv_tx, ty));
     vec3 c0 = rgb565(byte_of(e.r), byte_of(e.g));
@@ -104,7 +110,7 @@ void main() {
     float blky = floor(py * 0.25);
     float qy = py - blky * 4.0;
     vec2 inv_tex = vec2(2.0, 4.0) / u_size;
-    float ty = (blky + 0.5) * inv_tex.y;
+    float ty = blky;
     float xmax = u_size.x - 1.0;
     vec3 c;
     if (s <= 0.0) {
@@ -120,13 +126,14 @@ void main() {
     float a = d >= 0.0 ? 1.0 : clamp(1.0 + d / max(u_edge.w, 1.0), 0.0, 1.0);
     gl_FragColor = vec4(c * dim, a * u_opacity);
 })";
+}
 
 VideoLayer::VideoLayer(uint32_t id, int target, uint64_t seq, crk::UploadPacer &pacer, int atlas_effect,
-                       int block_effect, const VideoParams &p, int64_t now_ms)
+                       int block_effect, const VideoParams &p, int64_t now_ms, bool dictionary)
     : Layer(id, target, seq, pacer), p_(p), atlas_effect_(atlas_effect), block_effect_(block_effect),
       atlas_bytes_((size_t)p.w * crk::atlas_height(p.h)), atlas_h_(crk::atlas_height(p.h)),
       planner_(p.w, crk::atlas_height(p.h), 1, crk::kTileSize, crk::kTileSize, p.dirty_threshold, p.dirty_settle_ms),
-      motion_(p.w, crk::atlas_height(p.h), 1, crk::kTileSize, crk::kTileSize, p.dirty_threshold, 0)
+      motion_(p.w, crk::atlas_height(p.h), 1, crk::kTileSize, crk::kTileSize, p.dirty_threshold, 0), dictionary_(dictionary)
 {
     if (p_.h % 4)
         p_.pan_blocks = false;
@@ -156,13 +163,42 @@ const char *VideoLayer::size_error(uint32_t w, uint32_t h)
     return nullptr;
 }
 
-void VideoLayer::offer(const uint8_t *atlas, int64_t now_ms)
+void VideoLayer::release_slot()
+{
+    if (slot_) {
+        __atomic_store_n(slot_.get(), 0u, __ATOMIC_RELEASE);
+        slot_.reset();
+        shared_frame_ = nullptr;
+    }
+}
+
+void VideoLayer::take_slot()
+{
+    if (slot_) {
+        front_.resize(atlas_bytes_);
+        crk::round_levels(front_.data(), shared_frame_, atlas_bytes_, p_.level_bits);
+        release_slot();
+    }
+}
+
+void VideoLayer::offer(const uint8_t *atlas, int64_t now_ms, std::shared_ptr<uint32_t> slot)
 {
     if (front_pending_)
-        superseded_++;   /* the newest frame replaces the unsent one: it skips ahead, never replays */
+        superseded_++;
+    if (slot_.get() != slot.get())
+        release_slot();
+    if (packed_front_) {
+        block_src_.swap(front_);
+        packed_front_ = false;
+    }
     repeated_ = front_stale_ = false;
-    front_.resize(atlas_bytes_);
-    crk::round_levels(front_.data(), atlas, atlas_bytes_, p_.level_bits);
+    if (slot) {
+        slot_ = std::move(slot);
+        shared_frame_ = atlas;
+    } else {
+        front_.resize(atlas_bytes_);
+        crk::round_levels(front_.data(), atlas, atlas_bytes_, p_.level_bits);
+    }
     front_pending_ = true;
     front_ms_ = last_frame_ms_ = picture_ms_ = now_ms;
     have_ = true;
@@ -195,6 +231,7 @@ void VideoLayer::repeat(int64_t now_ms)
 
 void VideoLayer::to_source()
 {
+    take_slot();
     source_ = true;
     /* The newest frame into front_, as attach() finds it. */
     if (!front_pending_ && !planner_.quiet() && !held_n_ && shown_.size() == atlas_bytes_) {
@@ -332,6 +369,7 @@ bool VideoLayer::ready(int64_t now_ms) const
 
 bool VideoLayer::attach(Graph *g, int64_t now_ms, std::string *err)
 {
+    take_slot();
     g_ = g;
     /* The scene starts from the newest frame: one not yet written, the
      * newest partly written (quiet or held tiles), or what the last scene's
@@ -379,8 +417,7 @@ bool VideoLayer::attach(Graph *g, int64_t now_ms, std::string *err)
 
 bool VideoLayer::ensure_block_resources()
 {
-    if (packed_.empty())
-        packed_.resize(crk::block_bytes(p_.w, p_.h));
+    packed_.resize(crk::block_bytes(p_.w, p_.h));
     if (block_buf_[0])
         return true;
     const uint32_t bw = crk::block_texels_w(p_.w), bh = crk::block_texels_h(p_.h);
@@ -424,6 +461,7 @@ bool VideoLayer::make_block_quads(Graph *g)
     const float size[2] = {(float)p_.w, (float)p_.h}, zero = 0.0f;
     block_quad_ = g->quad(block_effect_, drawn_params().rect);
     return block_quad_ && g->turn(block_quad_, drawn_params().turn()) && g->texture(block_quad_, "u_image", block_buf_[0]) &&
+           (!dictionary_ || g->uniform(block_quad_, "u_indexed", &zero, 1)) &&
            g->uniform(block_quad_, "u_size", size, 2) && g->uniform(block_quad_, "u_opacity", &zero, 1) &&
            g->show(block_quad_, false) && g->order(block_quad_, order_ + 1);
 }
@@ -458,6 +496,7 @@ void VideoLayer::make_edge_quads()
         return;
     const Rect r = edge_at_ = drawn_params().rect;
     const float size[2] = {(float)p_.w, (float)p_.h}, zero = 0.0f;
+    const float indexed = map_.indexed(block_bank_) ? 1.f : 0.f;
     const float look[2] = {(float)edge_.dim, r.w ? (float)edge_.blur * p_.w / r.w : 0.0f};
     const uint32_t in = std::min(kEdgeInset, p_.h - 1);
     for (int k = p_.always_packed ? 1 : 0; k < (p_.pan_blocks && block_buf_[0] ? 2 : 1); k++)
@@ -472,6 +511,7 @@ void VideoLayer::make_edge_quads()
             int &q = edge_quad_[k][side];
             q = g_->quad(edge_fx_[k], er);
             if (q && !(g_->texture(q, "u_image", k ? block_buf_[block_bank_] : atlas_buf_) &&
+                       (!k || !dictionary_ || g_->uniform(q, "u_indexed", &indexed, 1)) &&
                        g_->uniform(q, "u_size", size, 2) && g_->uniform(q, "u_edge", e, 4) &&
                        g_->uniform(q, "u_look", look, 2) && g_->uniform(q, "u_opacity", &zero, 1) &&
                        g_->order(q, order_ + 2))) {
@@ -512,6 +552,10 @@ void VideoLayer::detach(bool drop)
      * shows, taken as the atlas's would be (attach, to_source). */
     if (blocks_shown_ && !p_.always_packed)
         front_pending_ = true;
+    packed_front_ = false;
+    map_.reset();
+    refined_rows_ = 0;
+    spacing_due_ms_ = -1;
     g_ = nullptr;
     hiding_ = shown_drawn_ = forced_write_ = false;
     atlas_buf_ = atlas_quad_ = block_quad_ = 0;
@@ -545,10 +589,14 @@ void VideoLayer::show_quads(bool blocks)
 
 bool VideoLayer::bank_quads(int buf)
 {
+    const float indexed = map_.indexed(buf == block_buf_[1]) ? 1.f : 0.f;
     bool ok = g_->texture(block_quad_, "u_image", buf);
+    if (dictionary_)
+        ok = g_->uniform(block_quad_, "u_indexed", &indexed, 1) && ok;
     for (int side = 0; side < 2; side++)
         if (edge_quad_[1][side])
-            ok = g_->texture(edge_quad_[1][side], "u_image", buf) && ok;
+            ok = g_->texture(edge_quad_[1][side], "u_image", buf) &&
+                 (!dictionary_ || g_->uniform(edge_quad_[1][side], "u_indexed", &indexed, 1)) && ok;
     return ok;
 }
 
@@ -623,7 +671,8 @@ Stage VideoLayer::stage(int64_t now_ms)
     const bool refine = !p_.always_packed && blocks_shown_ && !front_pending_ && now_ms >= refine_due_ms_;
     /* Held tiles no longer hidden go now, whatever the frame clock. */
     const bool uncover = uncovering();
-    if (!(front_pending_ || settle || refine || uncover) || (!clock_.due(now_ms) && !parked_ && !uncover))
+    const bool due = clock_.due(now_ms) && now_ms >= spacing_due_ms_;
+    if (!(front_pending_ || settle || refine || uncover) || (!due && !parked_ && !uncover))
         return Stage::Idle;
     const bool paced = pacer_.ready(now_ms);
     if (!paced && !(force_ && uncover)) {
@@ -634,6 +683,7 @@ Stage VideoLayer::stage(int64_t now_ms)
      * the newest frame packed, the atlas hidden until a write the budget
      * allows brings it back exact; without, every changed tile, the held
      * ones with it. */
+    take_slot();
     forced_write_ = !paced;
     if (forced_write_) {
         /* Held tiles the newest frame no longer differs from past the
@@ -798,7 +848,9 @@ Stage VideoLayer::stage_exact(int64_t now_ms, bool fresh)
         if (!transient)
             shown_ms_ = front_ms_;
         front_pending_ = false;
-        return Stage::Idle;
+        if (!p_.map_updates || !transient || now_ms < refine_due_ms_)
+            return Stage::Idle;
+        fresh = false;
     }
     repeated_ = false;
     const bool refine = transient;
@@ -809,9 +861,13 @@ Stage VideoLayer::stage_exact(int64_t now_ms, bool fresh)
         if (m.rects.empty()) {
             (m.quiet_tiles ? quiet_ : same_)++;
             front_pending_ = false;
-            return Stage::Idle;
+            if (!p_.map_updates || now_ms < refine_due_ms_)
+                return Stage::Idle;
+            fresh = false;
         }
     }
+    if (fresh)
+        refined_rows_ = 0;
     if (fresh && !first_ && p_.pan_blocks && !p_.always_packed && buffer_stale_ && !hidden &&
         front_.size() > blk_bytes && pack_now(pacer_, front_.size())) {
         planner_.reset();
@@ -819,8 +875,11 @@ Stage VideoLayer::stage_exact(int64_t now_ms, bool fresh)
     }
     if (hidden)
         held_plan_.assign(planner_.tiles(), 0);
-    const UploadPlan p =
-        planner_.plan(shown_.data(), front_.data(), now_ms, hidden, hidden ? held_plan_.data() : nullptr, false);
+    UploadPlan p;
+    if (!refined_rows_)
+        p = planner_.plan(shown_.data(), front_.data(), now_ms, hidden, hidden ? held_plan_.data() : nullptr, false);
+    if (p_.map_updates && !p_.always_packed && !buffer_stale_ && !p.rects.empty())
+        trim_map(&p, shown_.data(), front_.data(), p_.w, p_.h);
     hidden_tiles_ += p.hidden_tiles;
     if (p.rects.empty() && opaque_ && !refine && !buffer_stale_) {
         planned_hidden(false);
@@ -834,7 +893,7 @@ Stage VideoLayer::stage_exact(int64_t now_ms, bool fresh)
     }
     /* Whole: a plan of most tiles, or a buffer a failed write (or a new
      * scene) left unlike shown_. */
-    const bool whole = p.whole || buffer_stale_;
+    const bool whole = p.whole || buffer_stale_ || refined_rows_ != 0;
     const size_t raw = whole ? front_.size() : p.bytes;
     if (fresh && !first_ && p_.pan_blocks && !p_.always_packed && raw > blk_bytes &&
         pack_now(pacer_, raw)) {
@@ -848,7 +907,6 @@ Stage VideoLayer::stage_exact(int64_t now_ms, bool fresh)
             }
         return stage_blocks(now_ms, fresh);
     }
-    settled_ += p.settled_tiles;
     const std::vector<PixelRect> all{PixelRect{0, 0, p_.w, atlas_h_}};
     staged_.kind = Kind::Exact;
     staged_.fresh = fresh;
@@ -857,6 +915,24 @@ Stage VideoLayer::stage_exact(int64_t now_ms, bool fresh)
     staged_.refine = refine;
     staged_.raw = raw;
     staged_.rects = whole ? all : p.rects;
+    // A whole refine can exceed even a full burst. Keep showing the packed
+    // bank until the last strip commits. A new picture invalidates the prefix.
+    if (p_.map_updates && refine && !fresh && whole && !pacer_.share()) {
+        // Persistent sub-threshold noise could otherwise restart the first
+        // strip forever. Fall back to one exact write if its prefix changed.
+        const bool changed = refined_rows_ && std::memcmp(shown_.data(), front_.data(), (size_t)refined_rows_ * p_.w);
+        if (changed)
+            refined_rows_ = 0;
+        const uint32_t left = atlas_h_ - refined_rows_;
+        const int64_t affordable = changed ? left : pacer_.allowance() / p_.w;
+        const uint32_t rows = (uint32_t)std::min<int64_t>(left, std::max<int64_t>(1, affordable));
+        staged_.rects[0] = PixelRect{0, refined_rows_, p_.w, rows};
+        staged_.raw = (size_t)rows * p_.w;
+        if (rows < left)
+            staged_.kind = Kind::Refining;
+    }
+    if (staged_.kind == Kind::Exact)
+        settled_ += p.settled_tiles;
     bool written = true;
     if (p_.always_packed) {
         /* the blocks that changed, the buffer whole when stale */
@@ -872,6 +948,8 @@ Stage VideoLayer::stage_exact(int64_t now_ms, bool fresh)
         refused_++;
         return Stage::Failed;
     }
+    if (staged_.kind == Kind::Refining)
+        return Stage::Wrote;
     /* A failed flush makes the next write whole, and until it goes the
      * target holds or the packed quad shows: the held tiles can be taken as
      * written now. */
@@ -887,8 +965,8 @@ Stage VideoLayer::stage_exact(int64_t now_ms, bool fresh)
     return Stage::Wrote;
 }
 
-/* The whole of front_ packed into the bank not shown, which then shows: a
- * failed write or flush leaves the shown bank and quad as they were. */
+/* Update the bank that is not shown. A refused write or flush leaves
+ * the visible bank intact and invalidates the other bank's reference. */
 Stage VideoLayer::stage_blocks(int64_t, bool fresh)
 {
     if (!ensure_block_resources()) {
@@ -902,10 +980,20 @@ Stage VideoLayer::stage_blocks(int64_t, bool fresh)
     staged_.next_bank = 1 - block_bank_;
     staged_.was_shown = blocks_shown_;
     staged_.was_parked = parked_;
-    staged_.raw = packed_.size();
-    bool written = g_->write(block_buf_[staged_.next_bank], 0, 0, crk::block_texels_w(p_.w),
-                             crk::block_texels_h(p_.h), packed_.data());
-    staged_.accepted = written ? packed_.size() : 0;
+    bool written;
+    const int buf = block_buf_[staged_.next_bank];
+    if (map_banks()) {
+        const UploadPlan plan = map_.plan(packed_, staged_.next_bank, dictionary_);
+        staged_.raw = plan.bytes;
+        staged_.accepted = crk::write_rects(
+            map_.pixels(staged_.next_bank).data(), 544, 4, plan.rects, &rect_scratch_,
+            [this, buf](const uint8_t *px, const PixelRect &r) { return g_->write(buf, r.x, r.y, r.w, r.h, px); },
+            &written);
+    } else {
+        staged_.raw = packed_.size();
+        written = g_->write(buf, 0, 0, crk::block_texels_w(p_.w), crk::block_texels_h(p_.h), packed_.data());
+        staged_.accepted = written ? packed_.size() : 0;
+    }
     if (!written)
         refused_++;
     if (written)
@@ -923,7 +1011,7 @@ Stage VideoLayer::stage_blocks(int64_t, bool fresh)
 
 void VideoLayer::committed(bool ok, int64_t now_ms)
 {
-    const Staged s = staged_;
+    const Staged s = std::move(staged_);
     staged_ = Staged();
     const bool forced = forced_write_;
     forced_write_ = false;
@@ -943,8 +1031,11 @@ void VideoLayer::committed(bool ok, int64_t now_ms)
     /* A failed update is retried with the newest frame: packed blocks at the
      * next deadline, an exact write as soon as the budget allows. */
     clock_.sent(now_ms);
+    if (s.kind == Kind::Blocks && map_banks())
+        map_.commit(s.next_bank, ok);
     if (!ok) {
         failed_++;
+        refined_rows_ = 0;
         pacer_.spend(s.accepted);
         if (s.kind == Kind::Blocks) {
             bank_quads(block_buf_[block_bank_]);
@@ -970,21 +1061,33 @@ void VideoLayer::committed(bool ok, int64_t now_ms)
         }
         return;
     }
+    if (p_.map_updates && clock_.fps())
+        spacing_due_ms_ = now_ms + std::min<int64_t>(16, 500 / clock_.fps());
     if (s.fresh) {
         sent_++;
         age_ms_ += (uint64_t)std::max<int64_t>(0, now_ms - s.offered_ms);
     }
     bytes_ += s.raw;
     pacer_.spend(s.raw);
+    if (s.kind == Kind::Refining) {
+        crk::copy_rects(shown_.data(), front_.data(), p_.w, 1, s.rects);
+        refined_rows_ += s.rects[0].h;
+        return;
+    }
+    refined_rows_ = 0;
     if (s.kind == Kind::Blocks) {
         block_bank_ = s.next_bank;
-        block_src_.assign(front_.begin(), front_.end());
+        if (p_.map_updates)
+            packed_front_ = true;
+        else
+            block_src_.assign(front_.begin(), front_.end());
         motion_.reset();   /* the packed frame is front_: nothing of it is left quiet */
         refine_due_ms_ = now_ms + kRefineMs;
         packed_writes_++;
         front_pending_ = false;   /* buffer_stale_ stays: the atlas still needs a whole write */
         return;
     }
+    packed_front_ = false;
     buffer_stale_ = false;
     first_ = false;
     /* shown_ is what the buffer holds: all of front_, or front_ in the
@@ -1020,7 +1123,7 @@ int64_t VideoLayer::wake_in_ms(int64_t now_ms) const
         if (w > 0 && (best < 0 || w < best))
             best = w;
     };
-    const int64_t cw = clock_.ms_until_due(now_ms);
+    const int64_t cw = std::max(clock_.ms_until_due(now_ms), spacing_due_ms_ - now_ms);
     if (hold_until_ms_ >= 0 && front_pending_ && picture_ms_ == hold_from_ms_ && now_ms < hold_until_ms_ &&
         !uncovering() && !holds_flush()) {
         at(hold_until_ms_ - now_ms);

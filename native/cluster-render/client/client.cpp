@@ -658,6 +658,8 @@ std::string Client::layer_json(uint32_t ref, const Layer &l) const
         kv.push_back({"dirty_threshold", num(l.vo.dirty_threshold)});
         kv.push_back({"settle_ms", num(l.vo.settle_ms)});
         kv.push_back({"pan_blocks", flag(l.vo.pan_blocks)});
+        if (l.vo.map_updates)
+            kv.push_back({"map_updates", "1"});
         kv.push_back({"stall_ms", num(l.vo.stall_ms)});
         if (l.vo.always_packed)   /* only when set: a layer without it is written exact */
             kv.push_back({"always_packed", "1"});

@@ -2,6 +2,67 @@
 
 ## Unreleased
 
+## 0.16.7
+
+While BMW's navigation guides a route of its own, the map is off on the
+cluster and the HUD, so they show BMW's map and route; it comes back once
+the route ends. A CarPlay or Android Auto route never hides it.
+
+## 0.16.6
+
+CarPlay and Android Auto maps skip extra picture conversions above 30 fps
+by default and ask the renderer to reduce map traffic on the cluster link.
+
+## 0.16.5
+
+Save logs shows whether CarPlay's or Android Auto's audio glitches come with
+the cluster map's stream, the car's Wi-Fi or the head unit's CPU:
+
+- `samples.log`: once a second, for the last hour or so, the cluster
+  stream's bytes, packets, frames, largest frame, queue wait and losses,
+  the map's pictures and cluster-render's upload, each P2P interface's and
+  wlan1's traffic and errors, and the CPU time and run-queue wait of
+  carplay's, aapd's, the AVB stream handler's, the ALSA routing adapter's
+  and the tool's own threads, with which interface CarPlay and Android Auto
+  use, the Wi-Fi band, the map's state and every process restart. It is
+  kept in RAM only, never on the eMMC.
+- `patchd-logs.json` (`audio`): CarPlay's and Android Auto's own lines
+  about audio glitches, underruns, lost and late packets and
+  retransmissions, with their times.
+
+The head unit's log daemon (DLT) takes a reader only while its tracing is
+on, so while a wireless CarPlay or Android Auto session runs the patch
+service keeps tracing on and raises only that app's Cinemo log contexts to
+INFO; every other app logs as it does. Both go back 25 s after the session
+ends. **Start capture** works as it does, also during a session.
+
+## 0.16.4
+
+On iDrive 7, Android Auto's connection to the phone lets its receive
+buffer grow with the traffic, so the main and cluster map video and the
+audio keep up while the map pans. It takes effect the next time Android
+Auto starts.
+
+## 0.16.3
+
+The shutdown checks for CarPlay and Android Auto run together and wait up to half a second for service status. A slow check leaves the other service’s recovery record intact.
+
+## 0.16.2
+
+CarPlay and Android Auto ask the phone to send the cluster map at most 30
+frames a second, the most the cluster shows, instead of up to 60, to save
+Wi-Fi the phone's audio goes over. Like any change of the patch, it takes
+effect when CarPlay or Android Auto next starts. A build where it does not
+apply gets the rest of the patch without it.
+
+For the Store's anonymous usage statistics, the tool keeps the patch state
+of the CarPlay and Android Auto builds it reads in memory (not on the
+eMMC): each build's version, a short fingerprint, whether it can be
+patched, and which edits it takes, with why for each one it does not;
+for Android Auto also what the patch does to its aapd.conf. It is read
+shortly after each head-unit start, so every start reports, whether or
+not the app is opened.
+
 ## 0.16.1
 
 Reading CarPlay's guidance for the turn card cannot crash CarPlay. On a

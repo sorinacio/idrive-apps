@@ -17,10 +17,24 @@
 namespace crk {
 
 /* Pixel p = floor(v_uv * u_size), as the atlas shader places it (row 0 at
- * the top). Its block's two texels are fetched at their centres; every value
- * is an integer held exactly in a highp float, so floor, mod and the powers
- * of two below are exact. */
-const char *const kBlockFragmentShader = R"(#version 100
+ * the top). Four rows of blocks share one row of two indices per texel.
+ * Divide at the centre of an index so an approximate reciprocal cannot
+ * round an exact row boundary down to the previous row. */
+const char *const kMapLookup = R"(
+uniform float u_indexed;
+vec2 map_block(vec2 blk) {
+    if (u_indexed < 0.5) return blk;
+    float x = mod(blk.y, 4.0) * 136.0 + floor(blk.x * 0.5);
+    vec2 uv = (vec2(x, floor(blk.y * 0.25)) + 0.5) / vec2(544.0, 120.0);
+    vec4 ids = texture2D(u_image, uv);
+    vec2 id = mod(blk.x, 2.0) < 0.5 ? ids.rg : ids.ba;
+    float ix = byte_of(id.x) + 256.0 * byte_of(id.y);
+    float row = floor((ix + 0.5) / 272.0);
+    return vec2(ix - row * 272.0, 30.0 + row);
+}
+)";
+
+static const char *const kBlockHeader = R"(#version 100
 precision highp float;
 uniform sampler2D u_image;
 uniform vec2 u_size;
@@ -35,12 +49,14 @@ vec3 rgb565(float lo, float hi) {
     float g = g_hi * 8.0 + g_lo;
     return vec3(r * (1.0 / 31.0), g * (1.0 / 63.0), b * (1.0 / 31.0));
 }
-void main() {
+)";
+static const char *const kBlockCoords = R"(void main() {
     vec2 p = clamp(floor(v_uv * u_size), vec2(0.0), u_size - 1.0);
     vec2 blk = floor(p * 0.25);
     vec2 q = p - blk * 4.0;
     vec2 inv_tex = vec2(2.0, 4.0) / u_size;
-    float ty = (blk.y + 0.5) * inv_tex.y;
+)";
+static const char *const kBlockColor = R"(    float ty = (blk.y + 0.5) * inv_tex.y;
     vec4 e = texture2D(u_image, vec2((blk.x * 2.0 + 0.5) * inv_tex.x, ty));
     vec4 s = texture2D(u_image, vec2((blk.x * 2.0 + 1.5) * inv_tex.x, ty));
     vec3 c0 = rgb565(byte_of(e.r), byte_of(e.g));
@@ -52,6 +68,14 @@ void main() {
     float w = sel < 0.5 ? 0.0 : sel < 1.5 ? 1.0 : sel < 2.5 ? (1.0 / 3.0) : (2.0 / 3.0);
     gl_FragColor = vec4(mix(c0, c1, w), u_opacity);
 })";
+
+static const std::string direct = std::string(kBlockHeader) + kBlockCoords + kBlockColor;
+const char *const kBlockFragmentShader = direct.c_str();
+
+std::string map_block_shader()
+{
+    return std::string(kBlockHeader) + kMapLookup + kBlockCoords + "    blk = map_block(blk);\n" + kBlockColor;
+}
 
 namespace {
 

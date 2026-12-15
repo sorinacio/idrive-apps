@@ -107,8 +107,8 @@ test-bin: $(CPP_TESTS)
 # The patchers, patchd and boot recovery under the umask an installer may
 # set (077): every file they replace keeps the mode its service needs.
 NODE_TESTS = locate permissions file_mode mutation undo rollback_conf patch patchd_patch patchd_activate \
-	patchd_hud patchd_profile patchd_profile_write patchd_dlt patchd_reboot patchd_wifi wifi_band dlt_capture capture_host recovery recovery_watcher recovery_boot \
-	recovery_lock recmgr_list inmem journal_keep journal_keep_native logs collect_logs logs_fw units x86_flow aapd_locate aapd head_unit coding \
+	patchd_hud patchd_profile patchd_profile_write patchd_dlt patchd_reboot patchd_wifi wifi_band projection dlt_capture capture_host recovery recovery_watcher recovery_boot \
+	recovery_lock recmgr_list inmem journal_keep journal_keep_native logs collect_logs logs_fw units x86_flow aapd_locate aapd head_unit coding patch_report \
 	map_size patchd_map_size cinemo_aa_locate cinemo_cp_locate
 NODE_RUNS = $(addprefix node-,$(NODE_TESTS)) $(addprefix node-rollback.,$(ROLLBACK_PART_IDS))
 
@@ -347,10 +347,10 @@ daemons-target:
 			if readelf -lW $$f | grep -q INTERP || readelf -dW $$f | grep -q NEEDED; then echo "$$b: not static" >&2; exit 1; fi; \
 			mkdir -p /w/$(T); cp $$f /w/$(T)/$$b; echo "$(T)/$$b: static"; done'
 
-# The in-memory carplay patch (preload/wocpatch.c, PATCH.md "In memory"):
+# The in-memory carplay/aapd patch (preload/wocpatch.c, PATCH.md "In memory"):
 # C, no C++ runtime, libc, libdl and libpthread only; exports only the open
-# functions its redirects take, the two its guidance hooks take and the
-# map size hooks' CinemoCreateAndroidAuto and CinemoCreateCarPlay.
+# functions its redirects take, setsockopt, the two its guidance hooks take
+# and the map size hooks' CinemoCreateAndroidAuto and CinemoCreateCarPlay.
 PRELOAD_FLAGS = -std=gnu99 -Os -msse4.2 -mpopcnt -mtune=intel -Wall -Wextra -Werror -fPIC -fvisibility=hidden -D_FORTIFY_SOURCE=2 -ffunction-sections -fdata-sections -fno-asynchronous-unwind-tables
 PRELOAD_LINK = -shared -Wl,-z,now -Wl,-z,relro -Wl,--no-undefined -Wl,--gc-sections
 # dlsym (the redirects' next open functions) is in libdl on glibc 2.27,
@@ -371,6 +371,7 @@ test-preload:
 test-preload-in-docker: $(BUILD)/preload/libwocpatch.so $(BUILD)/preload/libwocpatch-crash.so
 	gcc -std=gnu99 -O2 -fPIE -pie -Wl,--build-id -o $(BUILD)/preload/target preload/test/target.c
 	gcc -std=gnu99 -O2 -fPIC -shared -o $(BUILD)/preload/libthread.so preload/test/thread.c -lpthread
+	gcc -std=gnu99 -O2 -fPIC -shared -o $(BUILD)/preload/libfstatfail.so preload/test/fstatfail.c -ldl
 	g++ -O2 -fPIE -pie -Wl,--build-id -o $(BUILD)/preload/ifstream preload/test/ifstream.cpp
 	gcc -std=gnu99 -O2 -fPIC -shared -o $(BUILD)/preload/libcinemo.so preload/test/cinemo.c -lstdc++
 	gcc -std=gnu99 -O2 -Wall -Werror -fPIE -pie -Wl,--build-id -o $(BUILD)/preload/guide preload/test/guide.c -ldl \

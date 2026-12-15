@@ -39,6 +39,7 @@
 #include <vector>
 
 #include "config.h"
+#include "governor.h"
 #include "slots.h"
 
 namespace crs {
@@ -57,6 +58,11 @@ const size_t kMaxPreview = 1024 * 1024;
 /* Every key this service reads beyond the shared Config's, with its
  * built-in default, and the id8_<name>_<field> family (above). */
 void define_keys(cld::Config *cfg);
+
+/* -c loads a file and its local_conf, -s a single pair. Only a cap from
+ * local_conf or -s overrides the remembered ceiling. */
+bool load_option(cld::Config *cfg, bool file, const std::string &arg, bool *ceiling_set, std::string *err);
+bool load_budget(const cld::Config &cfg, GovernorConfig *budget, std::string *err);
 
 /* Generation 7's targets, or 8's from the id8_ keys: a category in place
  * of the slot, a content, no content class and no take-over. False, with

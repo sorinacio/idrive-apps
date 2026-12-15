@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Robert Nisipeanu
 # libwocpatch.so against a test program (target.c): all or nothing, only the
-# plan's program, the result file, the redirects; its guidance hooks against
+# plan's program, the result file, the redirects, Android Auto's receive
+# buffer (fstatfail.c fails fstat); its guidance hooks against
 # stand-ins of the Cinemo SDK and vsomeip (guide.c, someip.cpp); its map
 # size hooks against stand-ins of Cinemo's Android Auto and CarPlay
 # libraries and of carplay's main loop (aasize.c, cpsize.c). Run by `make test-preload` in the unit's
@@ -213,6 +214,56 @@ out=$(grun "$W/ps" cinemo "$SOMEIP")
 [ "$(echo "$out" | grep -c '^someip')" -eq 0 ] && [ "$(echo "$out" | grep -c '^sent')" -eq 4 ] && ok "aapd: carplay's hook named, nothing passed on" || bad "someip, other hook: '$out'"
 out=$(WOC_GUIDANCE_SOCKET=$SOCK WOC_GUIDANCE_HOOK=someip LD_PRELOAD=$LIB "$SOMEIP" 2>&1)
 [ "$(echo "$out" | grep -c '^someip')" -eq 0 ] && [ "$(echo "$out" | grep -c '^sent')" -eq 4 ] && ok "aapd: no plan, nothing passed on" || bad "someip unarmed: '$out'"
+
+# Android Auto's receive buffer: in a program whose plan redirects
+# /etc/aapd.conf, the first SO_RCVBUF of exactly 16384 on each connected TCP
+# socket is skipped; every later call on it, and every other socket, passes.
+armed="accepted 16384 kept
+accepted 16384 set
+accepted 65536 set
+accepted 16384 set
+reconnect 16384 kept
+reconnect 16384 set
+other-first 40000 set
+other-first 16384 set
+smaller 8192 set
+listener 16384 set
+unconnected 16384 set
+udp 16384 set
+udp-connected 16384 set
+unix 16384 set
+after-others 16384 kept"
+passed=$(echo "$armed" | sed 's/ kept$/ set/')
+plan "$W/p14" "$id" "$astock" "redirect /etc/aapd.conf $W/to"
+out=$(run "$W/p14" sock)
+[ "$out" = "patched message 2a
+$armed" ] && ok "aapd: the first SO_RCVBUF 16384 of each connection skipped, later calls and other sockets passed, errno kept" || bad "aapd sock: '$out' $(cat "$W/err")"
+out=$(WOC_GUIDANCE_HOOK=someip run "$W/p14" sock)
+[ "$out" = "patched message 2a
+$armed" ] && ok "aapd with its guidance hook: the same" || bad "aapd sock, someip: '$out' $(cat "$W/err")"
+: > "$W/result"
+out=$(WOC_PATCH_PLAN=$W/p14 WOC_PATCH_RESULT=$W/result LD_PRELOAD="$LIB $(dirname "$BIN")/libfstatfail.so" "$BIN" sock-fstat 2> "$W/err")
+[ "$out" = "patched message 2a
+fstat-fails 16384 set
+then 16384 set
+then 16384 set
+reconnect 16384 kept" ] && ok "aapd: a socket fstat fails on passes, its next calls too, the next connection skipped again" || bad "aapd sock, fstat fails: '$out' $(cat "$W/err")"
+out=$(WOC_GUIDANCE_HOOK=someip run "$W/p1" sock)
+[ "$out" = "patched message 2a
+$passed" ] && ok "a plan without the aapd.conf redirect, aapd's hook named: every SO_RCVBUF passed" || bad "someip, no redirect: '$out' $(cat "$W/err")"
+out=$(WOC_GUIDANCE_HOOK=cinemo run "$W/p1" sock)
+[ "$out" = "patched message 2a
+$passed" ] && ok "carplay: every SO_RCVBUF passed" || bad "carplay sock: '$out' $(cat "$W/err")"
+plan "$W/p15" "$id" 00000000 "redirect /etc/aapd.conf $W/to"
+out=$(run "$W/p15" sock)
+[ "$out" = "$stock
+$passed" ] && grep -q '"applied":false' "$W/result" && ok "aapd plan not applied: every SO_RCVBUF passed" || bad "unapplied sock: '$out' $(cat "$W/err")"
+out=$(LD_PRELOAD=$LIB "$BIN" sock 2>/dev/null)
+[ "$out" = "$stock
+$passed" ] && ok "no plan: every SO_RCVBUF passed" || bad "unarmed sock: '$out'"
+out=$("$BIN" sock)
+[ "$out" = "$stock
+$passed" ] && ok "the test program alone: every SO_RCVBUF set" || bad "no library: '$out'"
 
 # Android Auto's cluster geometry: the hook against the stand-in of Cinemo's
 # Android Auto library and its metapool (cinemo_aa.c), driven by aasize.c
@@ -521,10 +572,12 @@ cpplan "$W/pc2" "$(cpline)" "$(cpline)"
 cstock "two cp-size lines" "$W/pc2" 'more than one cp-size line' "$STOCKI"
 
 # Only the linker's own symbols (_init, _fini, the section bounds), the
-# open functions the redirects take and the four the hooks take.
+# open functions the redirects take, setsockopt, and the four the hooks take.
 OPENS='open|open64|openat|openat64|__open_2|__open64_2|__openat_2|__openat64_2|fopen|fopen64|freopen|freopen64'
+SOCKS='setsockopt'
 HOOKS='CinemoCreateIAP|CinemoCreateAndroidAuto|CinemoCreateCarPlay|_ZN10vsomeip_v316application_impl4sendESt10shared_ptrINS_7messageEE'
-nm -D --defined-only "$LIB" | grep -v -E " (__bss_start|_edata|_end|_init|_fini|$OPENS|$HOOKS)\$" | grep -q . && bad "exports: $(nm -D --defined-only "$LIB")" || ok "exports the open functions and the hooks only"
+nm -D --defined-only "$LIB" | grep -v -E " (__bss_start|_edata|_end|_init|_fini|$OPENS|$SOCKS|$HOOKS)\$" | grep -q . && bad "exports: $(nm -D --defined-only "$LIB")" || ok "exports the open functions, setsockopt and the hooks only"
 [ "$(nm -D --defined-only "$LIB" | grep -c -E " T ($HOOKS)\$")" -eq 4 ] && ok "exports the four hooks" || bad "hooks: $(nm -D --defined-only "$LIB")"
+[ "$(nm -D --defined-only "$LIB" | grep -c -E " T ($SOCKS)\$")" -eq 1 ] && ok "exports setsockopt" || bad "setsockopt: $(nm -D --defined-only "$LIB")"
 [ "$(nm -D --defined-only "$LIB" | grep -c -E " T ($OPENS)\$")" -eq 12 ] && ok "exports each open function" || bad "open functions: $(nm -D --defined-only "$LIB")"
 [ $fails -eq 0 ] && echo "preload_test: all passed" || { echo "preload_test: $fails failed"; exit 1; }

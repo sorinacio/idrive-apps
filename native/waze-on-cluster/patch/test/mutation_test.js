@@ -35,7 +35,7 @@ function ok(name, cond, detail) {
 }
 function json(x) { return JSON.stringify(x); }
 
-var M = mutations(REF), CASES = M.CASES, EXPECT = M.EXPECT, sites = M.sites, MAP = M.LOC.mapurl, SHOW = M.LOC.showui;
+var M = mutations(REF), CASES = M.CASES, EXPECT = M.EXPECT, sites = M.sites, MAP = M.LOC.mapurl, SHOW = M.LOC.showui, FPS = M.LOC.fps;
 ok('reference build located, mutation anchors found', M.LOC.ok);
 /* What the map size hook relies on (cinemo_cp_locate.js): in each mutation
  * refused, or the reference's code and fields wherever they now are. */
@@ -60,6 +60,8 @@ CASES.forEach(function (t) {
     var u = loc.showui;
     ok(t[0] + ': the ShowUI URL edit ' + (u.ok ? 'found where it is' : 'not found (' + u.reason + ')'), !u.ok || (u.str === SHOW.str + d && u.call === SHOW.call + d),
         json([u.str, u.call]));
+    var f = loc.fps;
+    ok(t[0] + ': the max FPS edit ' + (f.ok ? 'found where it is' : 'not found (' + f.reason + ')'), !f.ok || f.site === FPS.site + d, json(f.site));
     var s = sizeLocator.carplay(out, loc.res);
     ok(t[0] + ': the map size hook\'s needs ' + (s.ok ? 'found as the reference has them' : 'not found (' + s.reason + ')'), !s.ok || sizeOf(s) === SIZE, sizeOf(s));
 });
@@ -87,6 +89,17 @@ M.SHOWUI_CASES.forEach(function (t) {
         'allowed ' + t[2].join('/') + '; ' + json([loc.reason, u]));
 });
 process.stdout.write('\n' + M.SHOWUI_CASES.length + ' ShowUI URL mutations: ' + showTally.correct + ' located correctly, ' + showTally.refused + ' refused, ' + showTally.WRONG + ' located wrongly\n');
+var fpsTally = { correct: 0, refused: 0, WRONG: 0 };
+M.FPS_CASES.forEach(function (t) {
+    var b = Buffer.from(REF), out;
+    try { out = t[1](b) || b; } catch (e) { ok('max FPS, ' + t[0] + ': mutation built', false, e.message); return; }
+    var loc = locator.locate(out), f = loc.fps;
+    var outcome = !f.ok ? 'refused' : t[3] && f.site === FPS.site && f.is === t[3].is && f.stockBytes === FPS.stockBytes ? 'correct' : 'WRONG';
+    fpsTally[outcome]++;
+    ok('max FPS, ' + t[0] + ': ' + outcome + (outcome === 'refused' ? ' (' + f.reason + ')' : '') + ', the other edits found', t[2].indexOf(outcome) >= 0 && loc.ok,
+        'allowed ' + t[2].join('/') + '; ' + json([loc.reason, f]));
+});
+process.stdout.write('\n' + M.FPS_CASES.length + ' max FPS mutations: ' + fpsTally.correct + ' located correctly, ' + fpsTally.refused + ' refused, ' + fpsTally.WRONG + ' located wrongly\n');
 process.stdout.write('\n' + CASES.length + ' mutations: ' + tally.correct + ' located correctly, ' + tally.refused + ' refused, ' + tally.WRONG + ' located wrongly\n');
 process.stdout.write(fails ? ('\n' + fails + ' check(s) failed\n') : '\nall checks passed\n');
 process.exit(fails ? 1 : 0);

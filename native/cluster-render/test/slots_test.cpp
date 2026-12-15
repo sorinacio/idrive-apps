@@ -2469,37 +2469,78 @@ static void guide_gives_up()
         l.rows(kGuideSlot, 2, {{kBox, 1}});
     }
     ok("losses to a lock do not count", asked == 6);
-
-    /* The seat-belt panel shown over the hold: parked again and yielded to,
-     * one loss each time. */
-    GuideRig y;
-    y.rows(kGuideSlot, 2, {{kBox, 1}});
-    y.show_map();
-    logged();
-    int held = 0;
-    for (int k = 0; k < 4; k++) {
-        bool asked = false;
-        for (int64_t w = 0; w < 30000 && !asked; w += 100) {
-            y.pass(100);
-            asked = joined().find("request guide") != std::string::npos;
-        }
-        if (!asked)
-            break;
-        y.rows(kGuideSlot, 2, {{kGuideScene, 1}, {kBox, 3}});
-        y.m.on_shown(kGuideScene, y.now);
-        held++;
-        y.rows(kGuideSlot, 2, {{kBelt, 1}, {kGuideScene, 3}, {kBox, 3}});
-        y.m.on_parked(kGuideScene, y.now);
-        y.pass();
-        y.rows(kGuideSlot, 2, {{kBox, 1}});   /* the seat belt fastened */
-        if (k == 2)
-            ok("three seat-belt events within 60 s: three losses, not given up",
-               logged().find("given up") == std::string::npos);
-    }
-    ok("a fourth: given up", held == 4 && logged().find("hold given up") != std::string::npos);
 }
 
-/* Losses until the hold gives up: yields, the seat-belt panel shown over
+/* The G20 in #281: our scene parks before the table names the warning.
+ * On later requests the warning arrives while the hold is still acquiring. */
+static void guide_warning_cycles()
+{
+    GuideRig r(true);
+    const uint64_t slot = 0x103;
+    r.show_map();
+    joined();
+    logged();
+    for (int k = 0; k < 8; k++) {
+        r.rows(slot, 1, {{kBox, 3}, {kBelt, 0}});
+        r.pass();
+        ok("box mapped before the warning: hold requested", joined().find("request guide") != std::string::npos);
+        const bool shown = k == 0 || k >= 5;
+        if (shown) {
+            r.rows(slot, 2, {{kGuideScene, 1}, {kBox, 3}, {kBelt, 3}});
+            r.m.on_shown(kGuideScene, r.now);
+            r.m.on_parked(kGuideScene, r.now);
+            r.pass(60);
+            r.rows(slot, 1, {{kGuideScene, 3}, {kBox, 3}, {kBelt, 3}});
+            r.pass(80);
+            ok("no take-over before the slot shows its next content", joined().find("take over") == std::string::npos);
+        }
+        r.rows(slot, 2, {{kBelt, 1}, {kBox, 3}, {kGuideScene, shown ? 3u : 0u}});
+        r.pass();
+        ok("warning shown: released immediately",
+           calls_are("release guide") && r.state(GuideRig::kGuide) == TargetState::Idle);
+        r.pass(2000);
+        ok("warning still shown: no request or take-over", calls_are(""));
+        r.rows(slot, 1, {{kBox, 0}, {kBelt, 0}});
+        r.pass(3000);
+    }
+    r.rows(slot, 2, {{kBox, 1}, {kBelt, 3}});
+    r.pass();
+    ok("centre box back after repeated warnings: requested again", calls_are("request guide"));
+    r.rows(slot, 2, {{kBox, 1}, {kBelt, 3}, {kGuideScene, 3}});
+    r.m.on_parked(kGuideScene, r.now);
+    r.pass();
+    ok("only the centre box taken over",
+       calls_are("slots?; take over guide 0x1000310; slots?") && logged().find("hold given up") == std::string::npos);
+}
+
+static void guide_box_contention()
+{
+    GuideRig r;
+    r.rows(kGuideSlot, 2, {{kBox, 1}});
+    r.show_map();
+    r.pass();
+    logged();
+    for (int k = 0; k < 5; k++) {
+        r.rows(kGuideSlot, 2, {{kGuideScene, 1}, {kBox, 3}});
+        r.m.on_shown(kGuideScene, r.now);
+        r.m.on_parked(kGuideScene, r.now);
+        r.pass(150);
+        if (k == 3) {
+            r.rows(kGuideSlot, 2, {{kBelt, 1}, {kGuideScene, 3}, {kBox, 3}});
+            r.pass(2000);
+            r.rows(kGuideSlot, 2, {{kBox, 1}});
+            r.pass();
+            ok("a warning after three losses: held again", r.m.requested(GuideRig::kGuide));
+        } else {
+            r.rows(kGuideSlot, 2, {{kBox, 1}, {kGuideScene, 3}, {kBelt, 3}});
+            r.pass(2000);
+            ok("box displaces the hold: stop on the fourth loss", r.m.requested(GuideRig::kGuide) == (k < 3));
+        }
+    }
+    ok("repeated contention with the box still counts", logged().find("hold given up") != std::string::npos);
+}
+
+/* Losses until the hold gives up: yields, other HMI content shown over
  * the hold (BMW's own content), or else faults, our scene unmapped with
  * only the box (on the take-over list) in the slot, Dcsm2 staying up (the
  * KOMBI's renderer restarting). Returns the requests. */
@@ -2520,10 +2561,10 @@ static int lose_until_given_up(GuideRig &r, bool yields)
         r.rows(kGuideSlot, 2, {{kGuideScene, 1}, {kBox, 3}});
         r.m.on_shown(kGuideScene, r.now);
         if (yields) {
-            r.rows(kGuideSlot, 2, {{kBelt, 1}, {kGuideScene, 3}, {kBox, 3}});
+            r.rows(kGuideSlot, 2, {{0x01000330, 1}, {kGuideScene, 3}, {kBox, 3}});
             r.m.on_parked(kGuideScene, r.now);
             r.pass();
-            r.rows(kGuideSlot, 2, {{kBox, 1}});   /* the seat belt fastened */
+            r.rows(kGuideSlot, 2, {{kBox, 1}});
         } else {
             r.rows(kGuideSlot, 2, {{kBox, 1}});
             r.m.on_lost(kGuideScene, "unmapped", r.now);
@@ -2533,7 +2574,7 @@ static int lose_until_given_up(GuideRig &r, bool yields)
     return requests;
 }
 
-/* Give-ups in two starts, of unmaps or of yields to the seat-belt panel:
+/* Give-ups in two starts, of unmaps or of yields to other content:
  * given up in each, held again at the next start. */
 static void guide_gives_up_twice()
 {
@@ -5175,6 +5216,8 @@ int main()
     guide_door_lock();
     guide_take_over_settle();
     guide_gives_up();
+    guide_warning_cycles();
+    guide_box_contention();
     guide_slot_disabled();
     guide_drops();
     guide_gives_up_twice();

@@ -157,6 +157,7 @@ struct FeedStatus {
     bool disabled = false;         /* cluster-render reports the target disabled */
     bool cluster = true;           /* the cluster setting (MapFeeds) */
     bool hud = false;              /* the HUD setting (MapFeeds) */
+    bool bmw_route = false;        /* BMW's own route keeps the map away (MapFeeds::set_bmw_route) */
     std::string hud_state = "off";   /* off, disabled, or the HUD feed's state */
     unsigned hud_width_pct = 0;   /* the HUD map's size setting (0: the default) */
     int hud_offset_x = 0, hud_offset_y = 0;   /* and where it is moved to from the centre */
@@ -275,6 +276,9 @@ public:
     void set_picture_coming(bool coming) { picture_coming_ = coming; }
     /* Frames scaled for this feed. */
     uint64_t scaled_frames() const { return worker_.frames(); }
+    /* Pictures offered to the layer since the start, as the frames/s of
+     * the status counts them. */
+    uint64_t offered() const { return offered_; }
 
     /* Whether CarPlay's cluster stream is live, whether it is frozen and
      * what it has to show: the layer is visible only while it is live, not
@@ -379,6 +383,7 @@ private:
     bool down_long_ = false;
     int64_t second_ms_ = 0;
     int frames_ = 0, rate_ = 0;
+    uint64_t offered_ = 0;
     ScaleWorker worker_;
     ScaleShape shape_;
     bool scaling_ = false;

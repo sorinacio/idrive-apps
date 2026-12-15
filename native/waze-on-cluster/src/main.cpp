@@ -111,6 +111,8 @@ std::string status_line(const FeedStatus &s, const char *turn_card, const char *
            ",\"turn_card\":" + json_escape(turn_card) +
            /* only while a cluster setting keeps the card's manoeuvres away */
            (*turn_card_blocked ? ",\"turn_card_blocked\":" + json_escape(turn_card_blocked) : std::string()) + stream +
+           /* only while BMW's own route keeps the map away */
+           (s.bmw_route ? ",\"bmw_route\":1" : "") +
            /* only while hosted: otherwise the line is as it always was */
            (s.hosted ? ",\"hosted\":1" : "") + "}";
 }
@@ -293,7 +295,7 @@ int serve(Config cfg)
         {"freeze_ms", 0, 600000},   {"freeze_min_fps", 1, 60},       {"alt_screen_port", 0, 65535},
         {"idle_ms", 1000, 600000},  {"blank_ms", 1000, 600000},
         {"alt_screen_uid", 0, 4294967294L}, {"gpu_copy", 0, 1},   {"hosted_vpp_scale", 0, 1},
-        {"always_packed", 0, 1}};
+        {"always_packed", 0, 1},     {"map_updates", 0, 1}};
     for (const Range &r : ranges)
         if (cfg.num(r.key) < r.lo || cfg.num(r.key) > r.hi) {
             log_error("%s must be from %ld to %ld", r.key, r.lo, r.hi);
@@ -356,6 +358,7 @@ int serve(Config cfg)
     fc.video.level_bits = 0;   /* rounded in the decoder's packing (video_producer.h) */
     fc.video.dirty_threshold = (unsigned)cfg.num("dirty_threshold");
     fc.video.settle_ms = (unsigned)cfg.num("dirty_settle_ms");
+    fc.video.map_updates = cfg.num("map_updates") == 1;
     fc.video.pan_blocks = cfg.num("pan_blocks") == 1 && vc.tex_height % 4 == 0;
     /* The layer's visibility follows the stream (set_stream); the renderer's
      * stall takes it down if the stream's connection outlives its frames. */
@@ -385,14 +388,14 @@ int serve(Config cfg)
         log_error("%s", err.c_str());
         return 1;
     }
-    /* The navigation's manoeuvres, read once the turn card is on (the
-     * loop starts it; after the signal mask: vsomeip's threads leave SIGINT
-     * and SIGTERM to sig_fd), and kept from then on. */
+    /* The navigation's guidance and manoeuvres (the loop starts it; after
+     * the signal mask: vsomeip's threads leave SIGINT and SIGTERM to
+     * sig_fd). */
     GuidanceLink guidance;
     guidance.set_hook_socket(cfg.str("guidance_socket"));
     bool guided = false, guidance_tried = cfg.num("guidance") != 1;
     if (guidance_tried)
-        log_info("guidance: off; the turn card shows the app's example only");
+        log_info("guidance: off; the turn card shows the app's example only, and the map stays over BMW's route");
 
     std::vector<uint8_t> frame;
     StatusLog status_log;
@@ -418,11 +421,11 @@ int serve(Config cfg)
     std::vector<pollfd> p;
     p.reserve(8);
     for (;;) {
-        if (!guidance_tried && card.mode() != TurnCardSetting::Off) {
+        if (!guidance_tried) {
             guidance_tried = true;
             guided = guidance.start(&err);
             if (!guided)
-                log_warn("guidance: %s; the turn card shows the app's example only", err.c_str());
+                log_warn("guidance: %s; the turn card shows the app's example only, and the map stays over BMW's route", err.c_str());
         }
         p.clear();
         p.push_back(pollfd{sig_fd, POLLIN, 0});
@@ -459,6 +462,7 @@ int serve(Config cfg)
             server.set_guided(next);
         const int64_t now = now_ms();
         server.tick(now);
+        feed.set_bmw_route(guided && guidance.bmw_route());
         uint64_t id = 0;
         bool same = false;
         OutputPart part;

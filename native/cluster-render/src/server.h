@@ -17,6 +17,7 @@
 #include <functional>
 #include <deque>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -129,8 +130,8 @@ private:
         std::deque<int> fds;
         /* By video layer ref: its shared frames (PROTOCOL.md "Shared frames"). */
         struct Shm {
-            uint8_t *map = nullptr;
-            size_t size = 0, slot_bytes = 0;
+            std::shared_ptr<uint8_t> map;
+            size_t slot_bytes = 0;
             unsigned slots = 0;
             uint64_t frames = 0;   /* taken from it */
         };
@@ -142,7 +143,6 @@ private:
     void op_slot(Client &c, uint32_t ref, Layer *l, const cr::Json &j, int64_t now_ms);
     void on_slot(Client &c, const char *body, size_t n, int64_t now_ms);
     void handle_slot(Client &c, uint32_t ref, Layer *l, unsigned k, int64_t now_ms);
-    static void unmap(Client::Shm *m);
 
     void accept_client(int64_t now_ms);
     void read_client(Client &c, int64_t now_ms);

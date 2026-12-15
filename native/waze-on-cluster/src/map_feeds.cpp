@@ -3,6 +3,7 @@
 #include "map_feeds.h"
 
 #include <algorithm>
+#include <cstdio>
 
 #include "log.h"
 
@@ -21,7 +22,8 @@ void MapFeeds::follow()
 {
     /* A feed made while the other is there starts from its newest picture:
      * the HUD's is made first, so it can still take the cluster's. */
-    if (hud_on_ && !hud_) {
+    const bool cluster_on = cluster_on_ && !bmw_route_, hud_on = hud_on_ && !bmw_route_;
+    if (hud_on && !hud_) {
         FeedConfig fc = base_;
         fc.target = "hud";
         fc.rect = MapRect();   /* map_rect is the cluster's */
@@ -37,10 +39,10 @@ void MapFeeds::follow()
         hud_->changed(id_);
         log_info("hud: on, at most %u frames a second", hud_fps_);
     }
-    if (cluster_on_ != !!cluster_) {
+    if (cluster_on != !!cluster_) {
         /* off, its connection closes: the renderer drops its layer and the
          * KOMBI shows its own content again */
-        if (cluster_on_) {
+        if (cluster_on) {
             cluster_.reset(new MapFeed(base_));
             cluster_->set_stream(live_, frozen_, picture_);
             send_card();
@@ -51,9 +53,9 @@ void MapFeeds::follow()
                 hud_->hold(&copy_, id_);
             cluster_.reset();
         }
-        log_info("cluster: %s", cluster_on_ ? "on" : "off");
+        log_info("cluster: %s", cluster_on ? "on" : "off");
     }
-    if (!hud_on_ && hud_) {
+    if (!hud_on && hud_) {
         /* its connection closes: the renderer drops its layer and lets the
          * HUD's slot go */
         hud_.reset();
@@ -71,6 +73,16 @@ void MapFeeds::set_cluster(bool on)
 void MapFeeds::set_hud(bool on)
 {
     hud_on_ = on;
+    follow();
+}
+
+void MapFeeds::set_bmw_route(bool on)
+{
+    if (on == bmw_route_)
+        return;
+    bmw_route_ = on;
+    log_info(on ? "BMW's route guides: the map steps aside on the cluster and the HUD"
+                : "BMW's route ends: the map back where Show on puts it");
     follow();
 }
 
@@ -286,6 +298,7 @@ FeedStatus MapFeeds::status(const std::string &decode, const std::string &stream
     }
     s.cluster = cluster_on_;
     s.hud = hud_on_;
+    s.bmw_route = bmw_route_;
     if (!hud_) {
         s.hud_state = "off";
     } else {
@@ -313,7 +326,10 @@ void MapFeeds::request_report()
 
 std::string MapFeeds::report() const
 {
-    return (cluster_ ? cluster_->report() : std::string()) + (hud_ ? "--- hud\n" + hud_->report() : std::string());
+    char line[96];
+    std::snprintf(line, sizeof line, "pictures: cluster=%llu hud=%llu\n",
+                  (unsigned long long)(cluster_ ? cluster_->offered() : 0), (unsigned long long)(hud_ ? hud_->offered() : 0));
+    return line + (cluster_ ? cluster_->report() : std::string()) + (hud_ ? "--- hud\n" + hud_->report() : std::string());
 }
 
 }  // namespace woc

@@ -91,6 +91,7 @@ struct VideoOptions {
      * for a newer one (PROTOCOL.md "fresh_ms"); sent only when set, to a
      * service whose hello takes it (Client::takes_fresh_ms). */
     unsigned fresh_ms = 0;
+    bool map_updates = false;   /* optional bandwidth hint, ignored by older services */
 };
 
 /* RGBA, straight alpha, w x h (0: the layer's w and h, which must then be

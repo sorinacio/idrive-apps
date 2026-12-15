@@ -954,6 +954,8 @@ private:
     uint64_t second_bytes_ = 0;
     int64_t second_ms_ = 0;
     int64_t (*clock_us_)() = nullptr;
+    int map_fx_ = 0;
+    bool map_tried_ = false;
     int atlas_fx_ = 0, block_fx_ = 0, image_fx_ = 0;
     int text_fx_ = 0;   /* the text layers' (text_layer.h); 0: none */
     bool text_tried_ = false;
@@ -961,7 +963,7 @@ private:
     bool sdf_tried_ = false;
     bool sdf_effect();
     std::map<uint32_t, FontEntry> fonts_;
-    int edge_fx_[2] = {0, 0};   /* kEdgeAtlasFragmentShader, kEdgeBlockFragmentShader; 0: no edges */
+    int edge_fx_[3] = {};   /* atlas, direct blocks, indexed blocks */
     bool edge_tried_ = false;
     bool edge_effects();
     /* The edge of the host whose rect holds e's video on target ti, or none. */

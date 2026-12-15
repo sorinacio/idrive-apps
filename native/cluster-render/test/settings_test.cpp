@@ -147,10 +147,60 @@ int main()
         cld::Config c;
         define_keys(&c);
         ok("the shipped cluster-render.conf loads", c.load("cluster-render.conf", &err));
+        GovernorConfig budget;
+        ok("the shipped upload budget", load_budget(c, &budget, &err) && budget.max_bps == 5500 * 1024 &&
+           budget.floor_bps == 2000 * 1024 && budget.step_bps == 500 * 1024);
         ok("drop_ins as shipped",
            c.str("drop_ins") == "/var/opt/cluster-render/conf.d/*.conf /var/opt/*/current/cluster-render.d/*.conf");
         ok("instances as shipped: on on iDrive 7, off on iDrive 8",
            c.num("instancing") == 1 && c.num("id8_instancing") == 0);
+    }
+
+    {
+        const std::string path = dir + "/main.conf";
+        put("main.conf", "local_conf = " + dir + "/local.conf\nupload_kb_per_s = 0x1000 # ceiling\n");
+        put("local.conf", "upload_floor_kb_per_s = 0\nupload_step_kb_per_s = 0100\n");
+        cld::Config c = base();
+        bool user_set = false;
+        GovernorConfig b;
+        ok("local step and zero floor keep the remembered ceiling eligible",
+           load_option(&c, true, path, &user_set, &err) && !user_set && load_budget(c, &b, &err) &&
+               b.max_bps == 4096 * 1024 && b.floor_bps == 0 && b.step_bps == 64 * 1024);
+        put("local.conf", "upload_kb_per_s = 0x1000\n");
+        ok("a local cap overrides the remembered ceiling even if it matches the main file",
+           load_option(&c, true, path, &user_set, &err) && user_set && load_budget(c, &b, &err) &&
+               b.max_bps == 4096 * 1024);
+        put("local.conf", "upload_floor_kb_per_s = 2000\n");
+        ok("a later main cap uses memory again", load_option(&c, true, path, &user_set, &err) && !user_set);
+        ok("-s with spaces overrides memory and clamps the floor to the cap",
+           load_option(&c, false, " upload_kb_per_s = 1500 ", &user_set, &err) && user_set &&
+               load_budget(c, &b, &err) && b.max_bps == 1500 * 1024 && b.floor_bps == b.max_bps);
+        ok("-s can explicitly disable the limit",
+           load_option(&c, false, "upload_kb_per_s=0", &user_set, &err) && load_budget(c, &b, &err) &&
+               b.max_bps == 0 && b.floor_bps == 0);
+        put("local.conf", "upload_kb_per_s = O8000\n");
+        ok("a malformed local cap fails unless a later override supplies a valid cap",
+           load_option(&c, true, path, &user_set, &err) && !load_budget(c, &b, &err) &&
+               load_option(&c, false, "upload_kb_per_s=5500", &user_set, &err) && load_budget(c, &b, &err) &&
+               b.max_bps == 5500 * 1024);
+    }
+    {
+        for (const std::string pair : {"upload_kb_per_s=", "upload_kb_per_s=8,000", "upload_kb_per_s=08000",
+                                       "upload_kb_per_s=5500k", "upload_kb_per_s=-1", "upload_kb_per_s=1048577",
+                                       "upload_step_kb_per_s=0", "upload_step_kb_per_s=500k",
+                                       "upload_step_kb_per_s=18014398509481984", "upload_floor_kb_per_s=-1",
+                                       "upload_floor_kb_per_s=abc", "upload_floor_kb_per_s=999999999999999999999"}) {
+            cld::Config c = base();
+            GovernorConfig b;
+            bool user_set = false;
+            const std::string key = pair.substr(0, pair.find('='));
+            std::istringstream in(pair);
+            ok(("config rejects " + pair).c_str(), c.load(in, "test", &err) && !load_budget(c, &b, &err) &&
+                                                      starts(err, key));
+            c = base();
+            ok(("-s rejects " + pair).c_str(), load_option(&c, false, pair, &user_set, &err) &&
+                                                   !load_budget(c, &b, &err) && starts(err, key));
+        }
     }
 
     {

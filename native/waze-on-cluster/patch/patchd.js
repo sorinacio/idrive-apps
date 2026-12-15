@@ -15,9 +15,13 @@
  * only when recmgr loaded its restart entry this boot and systemd loaded the
  * tool's drop-in for it (restartBlocked), else at the next head-unit start;
  * aapd's change always waits for the next head-unit start.
- * It applies no patch on its own. Explicit
- * capture commands go to the DLT capture service on its own socket; reading
- * logs does not change tracing mode. Started with --dlt-capture (its unit),
+ * It applies no patch on its own. Each status read of a patcher also
+ * leaves its build's patch report on tmpfs for the Store's usage
+ * statistics (patch_report.js), and REPORT_AFTER_MS after its start it
+ * reads both at the lowest priority, so every start reports. Capture
+ * commands go to the DLT capture service on its own socket, and so does the
+ * follow that keeps DLT tracing ON for dlt-receive while a wireless CarPlay
+ * or Android Auto session runs (followSync); reading logs changes nothing. Started with --dlt-capture (its unit),
  * the daemon runs that service too (dlt_capture.js host, captureCheck): a
  * failure of it restarts the service, never the daemon, and its lines are
  * kept apart from the daemon's own log. It also reads which Wi-Fi band wireless CarPlay
@@ -44,7 +48,7 @@
  *                                   or Android Auto's, is pending; never
  *                                   stops/restarts carplay or aapd.
  *                                   reboot-reply carries ok/reason.
- *                  {"cmd":"logs"}   carplay + marker + avb log lines, dlt-receive health, patchd log,
+ *                  {"cmd":"logs"}   carplay + marker + avb + audio log lines, dlt-receive health, patchd log,
  *                                   the capture service's log ("capture")
  *                                   (to the asker, read-only). LOGS_SOCK
  *                                   (root:systemd-journal, 0660: Save logs)
@@ -220,9 +224,10 @@ var headUnit = require('./head_unit.js');
 var record = require('./patch_record.js');
 var wifiBand = require('./wifi_band.js');
 var inmem = require('./inmem.js');
+var patchReport = require('./patch_report.js');
 
 var HERE = __dirname;
-var PATCHER = path.join(HERE, 'carplay_patch.js');
+var PATCHER = process.env.WOC_CARPLAY_PATCHER || path.join(HERE, 'carplay_patch.js');
 var TARGET = process.env.WOC_CARPLAY || '/usr/bin/carplay';
 var FIFO = process.env.WOC_FIFO || '/run/waze-on-cluster/alt.h264';
 /* The local UDP sink for udp mode. Must match the render's udp_port
@@ -236,7 +241,7 @@ var LOGS_GROUP = process.env.WOC_PATCH_LOGS_GROUP || 'systemd-journal';
 var MOUNT = process.env.WOC_MOUNT || '/bin/mount';
 var PROC_MOUNTS = process.env.WOC_PROC_MOUNTS || '/proc/mounts';
 
-var AA_PATCHER = path.join(HERE, 'aapd_patch.js');
+var AA_PATCHER = process.env.WOC_AAPD_PATCHER || path.join(HERE, 'aapd_patch.js');
 var AAPD = process.env.WOC_AAPD || '/usr/bin/aapd';
 var AAPD_CONF = process.env.WOC_AAPD_CONF || '/etc/aapd.conf';
 /* The cluster coding the patchers read (coding.js). */
@@ -831,14 +836,14 @@ function writePending(t, action, run, extra) {
 /* The CarPlay state the edit lines of a patcher status say (status or
  * overlay): {state, mode, reason, res, safe, mapurl, panel, ours}. */
 function editState(text, known) {
-    var variant = /variant:\s+PATCHED -> IC_(HIGH|MID)/.exec(text);
-    var redirect = /sink:\s+REDIRECTED -> (\S+)/.exec(text);
+    var variant = /^variant:\s+PATCHED -> IC_(HIGH|MID)/m.exec(text);
+    var redirect = /^sink:\s+REDIRECTED -> (\S+)/m.exec(text);
     var sinkRedirected = !!redirect;
-    var sinkOriginal = /sink:\s+ORIGINAL/.test(text);
-    var selfstart = /selfstart:\s+SELF-START/.test(text);
-    var resMatch = /res:\s+PATCHED \(IC_HIGH advertises (\d+x\d+)/.exec(text);
-    var safeMatch = /res:\s+PATCHED \(IC_HIGH advertises [^,\n]*, safe (\d+x\d+) at (\d+),(\d+)\)/.exec(text);
-    var resOriginal = /res:\s+ORIGINAL/.test(text);
+    var sinkOriginal = /^sink:\s+ORIGINAL/m.test(text);
+    var selfstart = /^selfstart:\s+SELF-START/m.test(text);
+    var resMatch = /^res:\s+PATCHED \(IC_HIGH advertises (\d+x\d+)/m.exec(text);
+    var safeMatch = /^res:\s+PATCHED \(IC_HIGH advertises [^,\n]*, safe (\d+x\d+) at (\d+),(\d+)\)/m.exec(text);
+    var resOriginal = /^res:\s+ORIGINAL/m.test(text);
     /* The URL edits (map URL, ShowUI URL): 'map' (the phone asked for the
      * map alone, by both, or by the one of them the build has), 'outdated' (either in a form CarPlay's Patch button
      * replaces or completes: the URL with `?showETA=yes`, or one patched
@@ -872,7 +877,7 @@ function editState(text, known) {
         state = 'unknown';
         reason = 'resolution edit missing (older patch); CarPlay\'s Patch button applies it';
     }
-    else if (/variant:\s+ORIGINAL/.test(text) && sinkOriginal) state = 'original';
+    else if (/^variant:\s+ORIGINAL/m.test(text) && sinkOriginal) state = 'original';
     else state = 'unknown';
     return { state: state, mode: mode, reason: reason, res: res, safe: safe, safeDefault: safeDefault, mapurl: mapurl, panel: variant ? variant[1].toLowerCase() : null,
              ours: !!(variant || selfstart || resMatch || sinkRedirected) };
@@ -908,11 +913,39 @@ function cacheHit(t, entry) {
     return entry.st;
 }
 
+/* Each status read's patch report, for the Store's usage statistics
+ * (patch_report.js): on tmpfs, rewritten only when it changes. */
+var publishReport = patchReport.writer(HERE, function (m) { log(m); });
+/* Every start reads both patches' state for the report, whether or not the
+ * app asks for a status, REPORT_AFTER_MS after patchd starts: well before
+ * the Store's updater can send its day's ping (its first check, a minute
+ * after it starts, sends it), so the ping carries this start's report. So
+ * as not to load the head unit's start, that read runs carplay's patcher,
+ * then aapd's (each holds about 200 MB while it reads), at the lowest CPU
+ * priority (lowly), which an I/O scheduler that takes priorities turns
+ * into the lowest best-effort I/O priority. An app that asks meanwhile
+ * waits for that read. */
+var REPORT_AFTER_MS = parseInt(process.env.WOC_REPORT_AFTER_MS, 10) || 10000;
+/* A read at the lowest priority may wait for the busy start: it is given
+ * this long. */
+var LOW_TIMEOUT_MS = 60000;
+/* [file, args] that run `file args` at nice 19: the shell renices itself,
+ * then execs it. */
+function lowly(file, args) {
+    return ['/bin/sh', ['-c', 'renice -n 19 -p $$ >/dev/null 2>&1; exec "$0" "$@"', file].concat(args)];
+}
+/* execFile for a patcher read: low, at the lowest priority (lowly). */
+function patcherRead(args, low, ms, cb) {
+    var c = low ? lowly(process.execPath, args) : [process.execPath, args];
+    return cp.execFile(c[0], c[1], { timeout: tmo(low ? Math.max(ms, LOW_TIMEOUT_MS) : ms) }, cb);
+}
+
 /* Read the patcher's state of the target binary. Only one hashing subprocess
  * runs at a time; a caller that arrives while one is in flight gets that
  * read's state. When `fresh` is false, a cached read whose watched files and
- * running PID have not changed is returned without spawning a subprocess. */
-function readState(cb, fresh) {
+ * running PID have not changed is returned without spawning a subprocess.
+ * `low`: at the lowest priority (patcherRead). */
+function readState(cb, fresh, low) {
     if (fresh === false) {
         var hit = cacheHit(CP, cpCache);
         if (hit) { cb(hit); return; }
@@ -920,13 +953,14 @@ function readState(cb, fresh) {
     if (statusWaiters) { statusWaiters.push(cb); return; }
     statusWaiters = [cb];
     var keyBefore = statusStatKey(CP);
-    cp.execFile(process.execPath, [PATCHER, 'status', '--target', TARGET, '--kombi', KOMBI], { timeout: tmo(15000) }, function (err, out) {
+    patcherRead([PATCHER, 'status', '--target', TARGET, '--kombi', KOMBI], low, 15000, function (err, out) {
         var text = (out || '') + '';
-        var known = /known:\s+NO/.test(text) ? false : true;
-        var unknownWhy = /known:\s+NO — (.*)/.exec(text);
-        var pristine = /known:\s+yes, pristine/.test(text);
+        publishReport(patchReport.parse(text));
+        var known = /^known:\s+NO/m.test(text) ? false : true;
+        var unknownWhy = /^known:\s+NO — (.*)$/m.exec(text);
+        var pristine = /^known:\s+yes, pristine/m.test(text);
         var restorable = /^restorable:\s+yes$/m.test(text);
-        var backup = /backup:\s+(\S+)/.exec(text);
+        var backup = /^backup:\s+(\S+)/m.exec(text);
         var coding = codingOf((/^coding:\s+(.*)$/m.exec(text) || [])[1]);
         var foreign = /^foreign:\s+yes$/m.test(text);
         var hasBackup = !!backup && backup[1] !== 'none';
@@ -973,7 +1007,7 @@ function readState(cb, fresh) {
                         ours: es.ours, foreign: foreign, unreadable: !!(err && !text),
                         complete: !err && /^end:\s+complete$/m.test(text), _pid: 0 };
         st.diskConflict = conflict;
-        inmemOverlay(CP, st, function () {
+        inmemOverlay(CP, st, low, function () {
             if (!st.unreadable && statusStatKey(CP) === keyBefore) cpCache = { st: st, key: keyBefore, pid: st._pid || 0 };
             var waiters = statusWaiters;
             statusWaiters = null;
@@ -991,7 +1025,7 @@ function readState(cb, fresh) {
  * running the patch, the removal waiting. st[t.svc]: deferred while a
  * change waits. */
 var unusable = {};
-function inmemOverlay(t, st, cb) {
+function inmemOverlay(t, st, low, cb) {
     var rec = inmem.readRecord(t.name), cur = inmem.current(t.name);
     /* A migration's record that has not adopted the file yet: the file's
      * own state is what runs. An earlier release's Remove patch left the
@@ -1021,7 +1055,7 @@ function inmemOverlay(t, st, cb) {
         }
         var args = t === AA ? ['overlay'].concat(AA_FILES, ['--plan', inmem.paths('aapd').plan, '--conf-copy', inmem.paths('aapd').copies[0].state])
             : ['overlay', '--target', TARGET, '--plan', inmem.paths('carplay').plan];
-        cp.execFile(process.execPath, [t.patcher].concat(args), { timeout: tmo(15000) }, function (err, out) {
+        patcherRead([t.patcher].concat(args), low, 15000, function (err, out) {
             var text = (out || '') + '';
             if (err || !/^overlay:\s+ok$/m.test(text)) {
                 st.state = 'unknown';
@@ -1109,19 +1143,21 @@ function aaPlanRev(rec) { return rec.v >= 2 && Array.isArray(rec.edits) && rec.e
 /* The Android Auto patch as aapd_patch.js status reads it: { state:
  * original | patched | unknown | absent, reason, conflict, pending, dpi (the
  * density on disk), density (the chosen one), restorable, backup, known,
- * binary }. Only one read runs at a time; a caller meanwhile gets the last,
- * or with fresh, a read that starts after it (one an operation takes, so
- * nothing read before its command arrived decides it). */
+ * binary }. Only one read runs at a time; a caller meanwhile gets that
+ * read's state, or with fresh, a read that starts after it (one an
+ * operation takes, so nothing read before its command arrived decides it).
+ * `low`: at the lowest priority (patcherRead). */
 var aaState = { state: 'unknown', density: aaDensity(), card: aaCard() };
 var aaInFlight = false;
+var aaWaiters = [];   /* callers of the read in flight */
 var aaFresh = [];     /* callers waiting for a read that starts after the one in flight */
-function readAaState(cb, fresh) {
+function readAaState(cb, fresh, low) {
     if (fresh === false) {
         var hit = cacheHit(AA, aaCache);
         if (hit) { cb(hit); return; }
     }
     if (aaInFlight) {
-        if (fresh) aaFresh.push(cb); else cb(aaState);
+        (fresh ? aaFresh : aaWaiters).push(cb);
         return;
     }
     aaInFlight = true;
@@ -1131,11 +1167,13 @@ function readAaState(cb, fresh) {
         aaState = st;
         if (!st.unreadable && statusStatKey(AA) === keyBefore) aaCache = { st: st, key: keyBefore, pid: st._pid || 0 };
         cb(st);
+        aaWaiters.splice(0).forEach(function (w) { w(st); });
         var waiting = aaFresh.splice(0);
         if (waiting.length) readAaState(function (next) { waiting.forEach(function (w) { w(next); }); }, true);
     }
-    cp.execFile(process.execPath, [AA_PATCHER, 'status', '--target', AAPD, '--conf', AAPD_CONF, '--kombi', KOMBI], { timeout: tmo(15000) }, function (err, out, errOut) {
+    patcherRead([AA_PATCHER, 'status', '--target', AAPD, '--conf', AAPD_CONF, '--kombi', KOMBI], low, 15000, function (err, out, errOut) {
         var text = (out || '') + '';
+        publishReport(patchReport.parse(text));
         function get(k) { var m = new RegExp('^' + k + ':\\s+(.*)$', 'm').exec(text); return m ? m[1] : ''; }
         var st = { state: 'unknown', reason: null, conflict: null, dpi: null, density: aaDensity(), card: aaCard(), restorable: /^yes$/.test(get('restorable')),
                    complete: !err && /^end:\s+complete$/m.test(text) };
@@ -1184,7 +1222,7 @@ function readAaState(cb, fresh) {
             st.state = 'unknown'; st.reason = pending.reason; st.aapd = 'deferred'; st.pending = pending.action || 'apply'; st.pendingBy = pending.by;
             st.run = pending.run;
         }
-        inmemOverlay(AA, st, function () { done(st); });
+        inmemOverlay(AA, st, low, function () { done(st); });
     });
 }
 /* The conflict of a coding a status read (codingOf: its name, or null when
@@ -1492,6 +1530,32 @@ function isDltAvbMarker(line) {
 var dltErrorLogged = false;
 function own(s) { return Buffer.from(s, 'utf8').toString('utf8'); }
 
+/* Audio diagnostics on DLT, from CarPlay's and Android Auto's apps (whose
+ * Cinemo contexts the follow raises): Cinemo's CarPlay receiver (its
+ * glitch minutes, session summaries, lost, late, concealed and
+ * retransmitted packets, jitter buffer underruns) and its ALSA output, which
+ * Android Auto's player shares (underruns, XRUN recoveries). Each kept line
+ * is dlt-receive's, with the daemon's time and the message's timestamp, in
+ * audioLines (AUDIO_RING, the newest kept); audio counts every line that
+ * matched, since patchd started. */
+var AUDIO = /glitch|underrun|underflow|xrun|snd_pcm_recover|retransmit|lost packets|burst packet loss|unrecovered|late packet|late units|concealed|jitter buffer|buffer full|unacknowledged|AirPlay session ended|Idle timeout/i;
+var AUDIO_RING = 600;
+var AUDIO_LINE_MAX = 600;
+var audioLines = [];
+var audio = { lines: 0, since: Date.now() };
+/* dlt-receive -a: "<date> <time> <timestamp> <counter> <ECU> <app> <context> ..." */
+var AUDIO_APPS = Object.keys(require('./dlt_capture.js').APPS).map(function (k) { return require('./dlt_capture.js').APPS[k].apid; });
+var DLT_APP = /^\S+ \S+\s+[\d.-]+ [\d-]+ \S+ (\S+) /;
+function isAudioLine(line) {
+    var m = DLT_APP.exec(line);
+    return !!m && AUDIO_APPS.indexOf(m[1]) >= 0 && AUDIO.test(line);
+}
+function pushAudio(t, line) {
+    audio.lines++;
+    audioLines.push({ t: t, msg: own(line.slice(0, AUDIO_LINE_MAX)) });
+    if (audioLines.length > AUDIO_RING) audioLines.shift();
+}
+
 /* dlt-receive's health, so an empty DLT capture can be told apart from no
  * CarPlay activity. Each start of dlt-receive is a run: its DLT lines, when the
  * first and last arrived, and the last DLT_TAIL chars of its own messages
@@ -1506,7 +1570,7 @@ var DLT_RETRY_MS = parseInt(process.env.WOC_DLT_RETRY_MS, 10) || 5000;
 var DLT_RETRY_MAX_MS = parseInt(process.env.WOC_DLT_RETRY_MAX_MS, 10) || 60000;
 var DLT_TAIL = 1024;
 var DLT_FAIL_LOG_AFTER = 3;
-var dlt = { state: 'starting', runs: 0, failed_runs: 0, run: null, last_exit: null };
+var dlt = { state: 'idle', runs: 0, failed_runs: 0, run: null, last_exit: null };
 var dltEverReceived = false;
 var dltRetryTimer = null;      /* the pending dlt-receive restart */
 var dltProc = null;            /* the running dlt-receive child */
@@ -1598,6 +1662,7 @@ function followDlt() {
                 dltMessage(run, (end < line.length ? line.slice(0, end) : line) + '\n');
             } else {
                 run.lines++;
+                if (isAudioLine(line)) pushAudio(now, end < line.length ? line.slice(0, end) : line);
             }
             if (isMarker(line)) {
                 var trimmed = end < line.length ? line.slice(0, end) : line;
@@ -1618,8 +1683,10 @@ function followDlt() {
         if (dltProc === j) dltProc = null;
         dltEnded(run, code, signal);
         if (quitting) { dlt.state = 'stopped'; return; }
+        if (!dltWanted()) { dlt.state = 'idle'; return; }
         dlt.state = 'retrying';
-        dltRetryTimer = setTimeout(function () { dltRetryTimer = null; followDlt(); }, dltRetryDelay());
+        dltRetryTimer = setTimeout(function () { dltRetryTimer = null; if (dltWanted()) followDlt(); else dlt.state = 'idle'; },
+            dltRetryDelay());
     });
     j.on('error', function (e) {
         run.error = e.message;
@@ -1633,10 +1700,13 @@ var CAPTURE_SOCK = process.env.WOC_CAPTURE_SOCK || '/run/woc-dlt-capture/control
  * so, and after a failed one, until a status says otherwise. A reply to a
  * request sent before the last start or stop does not change it. */
 var captureMayBeOpen = true;
-var captureSent = 0, captureChanged = 0;
+var captureSent = 0, captureChanged = 0, followChanged = 0;
 function captureCommand(command, cb) {
+    var msg = typeof command === 'string' ? { cmd: command } : command;
+    command = msg.cmd;
     var socket = net.connect(CAPTURE_SOCK), buf = '', done = false, sent = ++captureSent;
     if (command === 'start' || command === 'stop') captureChanged = sent;
+    if (command === 'follow' || command === 'unfollow') followChanged = sent;
     var timer = setTimeout(function () { finish(new Error('capture service timed out')); }, 3000);
     function finish(err, result) {
         if (done) return;
@@ -1645,10 +1715,12 @@ function captureCommand(command, cb) {
         socket.destroy();
         var state = err ? { state: 'unavailable', error: err.message } : result;
         if (sent >= captureChanged) captureMayBeOpen = !!err || state.state === 'opening' || state.state === 'open';
-        if (state.state === 'open') dltRetryNow();
+        if (sent >= captureChanged) captureWindow = !err && state.state === 'open';
+        if (!err && state.follow && sent >= followChanged) followSeen(state);
+        if (dltWanted()) dltRetryNow();
         cb(state);
     }
-    socket.on('connect', function () { socket.write(JSON.stringify({ cmd: command }) + '\n'); });
+    socket.on('connect', function () { socket.write(JSON.stringify(msg) + '\n'); });
     socket.on('error', function (err) { finish(err); });
     socket.on('end', function () { finish(new Error('capture service closed without a reply')); });
     socket.on('data', function (data) {
@@ -1659,11 +1731,55 @@ function captureCommand(command, cb) {
         try { finish(null, JSON.parse(buf.slice(0, i))); } catch (err) { finish(err); }
     });
 }
+/* dlt-receive started now when it is neither running nor waiting for its
+ * next start (whose backoff stands): the DLT daemon has a listener while a
+ * capture window or the follow is open. */
 function dltRetryNow() {
-    if (!dltRetryTimer || quitting) return;
-    clearTimeout(dltRetryTimer);
-    dltRetryTimer = null;
+    if (quitting || dltProc || dltRetryTimer) return;
     followDlt();
+}
+
+/* The DLT follow: tracing ON, with the Cinemo contexts of the app in session
+ * at INFO (dlt_capture.js), only while a wireless CarPlay or Android Auto
+ * session runs (projection.js), so the daemon has a listener for
+ * dlt-receive then; the default log level and every other context stay as
+ * they are. Every FOLLOW_MS the session is read again and the capture
+ * service asked for the follow of that app and session; once no session has
+ * run for SESSION_END_MS (a brief reconnect keeps the follow), it is asked
+ * to end it, again each time until it says the follow is off. dlt-receive
+ * runs only while a capture window or the follow is open (dltWanted), never
+ * while one opens or is refused. Each change of the follow, with its
+ * contexts or the reason it is refused, goes to the log once. */
+var FOLLOW_MS = parseInt(process.env.WOC_FOLLOW_MS, 10) || 5000;
+var SESSION_END_MS = parseInt(process.env.WOC_SESSION_END_MS, 10) || 25000;
+var projection = null;
+var captureWindow = false;   /* a capture window is open */
+var followState = 'off';     /* the follow as the capture service last said */
+var followLogged = 'DLT follow: off';
+var followApp = null;        /* the session followed: { name, pid, since } */
+var sessionSeen = 0;         /* when a session last ran */
+function dltWanted() { return !quitting && (captureWindow || followState === 'open'); }
+function followSeen(st) {
+    followState = st.follow;
+    var line = 'DLT follow: ' + st.follow + (st.follow === 'open' && st.contexts ? '; Cinemo contexts ' + st.contexts : '') +
+        (st.follow_error && st.follow !== 'open' && st.follow !== 'off' ? ' (' + st.follow_error + ')' : '');
+    if (line !== followLogged) log(line);
+    followLogged = line;
+}
+function followSync() {
+    if (quitting) return;
+    var now = monoMs(), session = projection.poll(now);
+    if (session) {
+        /* a session begins when none ran, or another app's or process's does */
+        if (!followApp || followApp.name !== session.name || followApp.pid !== session.pid) followApp = { name: session.name, pid: session.pid, since: now };
+        sessionSeen = now;
+    }
+    if (followApp && now - sessionSeen < SESSION_END_MS) {
+        captureCommand({ cmd: 'follow', app: followApp.name, session: followApp.name + '-' + followApp.pid + '-' + followApp.since }, function () {});
+    } else if (followState !== 'off') {
+        followApp = null;
+        captureCommand('unfollow', function (st) { if (st.state === 'unavailable') log('DLT follow: not ended yet (' + st.error + ')'); });
+    } else followApp = null;
 }
 
 /* The capture service (dlt_capture.js) runs in this daemon when its unit
@@ -2585,6 +2701,7 @@ function operate(target, label, fn) {
  * against. */
 function logsRings() {
     return { ev: 'logs', now: Date.now(), carplay: carplayLines.slice(), markers: markerLines.slice(), avb: avbLines.slice(),
+             audio: Object.assign({ ring: AUDIO_RING }, audio, { kept: audioLines.slice() }),
              dlt: Object.assign({}, dlt, { window: undefined }), patchd: logLines.slice(),
              capture: captureLines.slice() };
 }
@@ -2754,7 +2871,7 @@ function handle(line, sock) {
     if (quitting && msg.cmd === 'capture-start') return;
     if (msg.cmd === 'capture-start' || msg.cmd === 'capture-stop' || msg.cmd === 'capture-status') {
         captureCommand(msg.cmd.slice(8), function (state) {
-            reply(sock, { ev: 'capture-reply', capture: state });
+            reply(sock, { ev: 'capture-reply', capture: captureWindowOf(state) });
             broadcastCapture(state);
         });
         return;
@@ -2870,7 +2987,12 @@ function handle(line, sock) {
 
 var lastCaptureKey = null;
 var lastCaptureState = null;
+/* What the app's capture row shows: the window alone, never the follow. */
+function captureWindowOf(state) {
+    return { state: state.state, closes_at: state.closes_at || null, error: state.error || null };
+}
 function broadcastCapture(state) {
+    state = captureWindowOf(state);
     var key = JSON.stringify(state);
     var changed = key !== lastCaptureKey;
     lastCaptureKey = key;
@@ -3103,8 +3225,12 @@ function main() {
         initMapSize();
         listenLogs();
         followCarplayJournal();
-        followDlt();
+        projection = new (require('./projection.js').Watch)({ proc: process.env.WOC_PROJECTION_PROC || '/proc',
+            sys: process.env.WOC_PROJECTION_SYS || '/sys' });
+        followSync();
+        setInterval(followSync, FOLLOW_MS);
         wifi = wifiBand.start(log, function () { if (clients.length) status(); }, dir);
+        setTimeout(function () { readState(function () { readAaState(function () {}, false, true); }, false, true); }, REPORT_AFTER_MS);
         /* The capture's state each second while a client is connected or a
          * capture may be open (for dltRetryNow); broadcast only when the state
          * changes or to a newly connected client. */

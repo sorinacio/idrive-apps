@@ -23,10 +23,12 @@ a video pipeline:
 1. **Ungate the second display.** A patch of carplay, applied in its
    memory at start while `/usr/bin/carplay` stays as it ships, makes `KI_KOMBI_VARIANT` 7 resolve to a supported
    cluster variant, makes CarPlay start the cluster stream itself, and
-   advertises the size the map is shown at ([patch/PATCH.md](patch/PATCH.md)).
-   Another, applied in aapd's memory while `/usr/bin/aapd` and
-   `/etc/aapd.conf` stay as they ship, does the same for Android Auto
-   (PATCH.md "Android Auto"). Each is applied only where it is supported,
+   advertises the size the map is shown at, and asks the phone for at most
+   30 frames a second, the most the map is updated, to save the Wi-Fi it
+   shares with the phone's audio
+   ([patch/PATCH.md](patch/PATCH.md)). Another, applied in aapd's memory
+   while `/usr/bin/aapd` and `/etc/aapd.conf` stay as they ship, does the
+   same for Android Auto (PATCH.md "Android Auto"). Each is applied only where it is supported,
    and each on its own.
 2. **Capture.** The phone sends the stream as RTP to the stock media-bus sink,
    AVB stream `media_transport.avb_streaming.15`; the render joins it as an
@@ -275,6 +277,17 @@ unless **Keep HUD map over BMW's pop-ups** is ticked. **Own settings for
 this driver** gives the driver profile in use its own copy of these
 settings.
 
+**BMW's own route.** While BMW's navigation guides a route of its own, the
+map is off on the cluster and the HUD, so they show BMW's map and route,
+and it comes back where **Show on** puts it once the route ends. The tool
+reads that from the navigation's Guidance service (0xFB1A): guidanceState
+active (2) with no phone named in guidingProvider (`src/guided_card.h`,
+`GuidedCard::bmw_route`). A CarPlay or Android Auto route the navigation
+shows never sets guidanceState: the navigation keeps a state of its own
+for a phone's guidance and names the phone in guidingProvider, so a
+phone's route never takes the map away. The app shows **Hidden while BMW
+navigation guides**. With `guidance = 0` the map stays.
+
 **Inside another app's scene.** An app that shows a scene file on a target
 with `layers` 1 can host the map there (cluster-render PROTOCOL.md
 "Hosting another target"), and so can an app that draws a target with
@@ -310,8 +323,8 @@ names it at each start.
 
 ### Map size and upload
 
-cluster-render writes only the 64x64 tiles of a frame that changed. The
-upload budget is cluster-render's: set it with `upload_kb_per_s` in
+The map requests cluster-render's optional map updates on both the cluster
+and the HUD. Older renderers ignore the hint. Set the upload budget with `upload_kb_per_s` in
 `/var/opt/cluster-render/cluster-render.local.conf` (cluster-render README,
 "Upload budget").
 
@@ -320,9 +333,12 @@ panel. The patch advertises exactly that, so `tex_size` must equal it.
 `src_crop` takes part of a picture of one size and scales it to `tex_size`
 (Android Auto's 1280x720 stream has its map in the top 1280x564).
 `map_rect` draws the map stretched into a rect of the map slot.
-`target_fps` (30) caps the frame rate; `picture_fps` (0: every frame) makes
-at most that many pictures a second, which saves CPU when the phone sends
-more than the cluster takes (set it to `target_fps` then). While another
+Set `map_updates = 0` to use the ordinary video uploads and shaders on
+both displays. This leaves `pan_blocks` and `picture_fps` independent.
+`target_fps` (30) caps the frame rate. `picture_fps` defaults to
+30 conversions a second. Every frame is decoded, and a skipped last frame
+still gets its picture when the phone goes quiet. Set it to 0 to convert
+every frame. While another
 app's layer on the cluster asks for upload bandwidth (cluster-render's
 `others_fps`), the renderer writes the map at most at the rate it asks, 15
 a second at the least, and the pictures follow; when that app hides its
@@ -437,9 +453,9 @@ and reporting a problem"), or run as root on the unit
 `sh /var/opt/waze-on-cluster/current/collect-logs.sh [-o <folder>]`: it
 writes `woc-logs-<UTC date and time>.tar.gz` into the folder (`/tmp` by
 default) and prints its path. The archive holds both tools' logs, the kept
-journal, patchd's CarPlay and DLT lines and the DLT capture's own log
-(`patchd-logs.json`), the status files, the patchers' state and the head
-unit's restart records.
+journal, the samples of each second (`samples.log`), patchd's CarPlay, DLT
+and audio lines and the DLT capture's own log (`patchd-logs.json`), the
+status files, the patchers' state and the head unit's restart records.
 `kombi-net.txt` shows the head unit's link to the cluster (KOMBI), whose
 display service the map needs, as it is when you press Save logs:
 strongSwan's IPsec associations (`ipsec statusall`) and journal, the
@@ -476,6 +492,52 @@ sources are left out.
   last 10 minutes not written yet, lines that repeat with other numbers
   kept only 3 times. It keeps 16 files, 2 MiB at most, and removes the
   oldest of a shutdown before the oldest of a failure.
+- The journal keeper samples once a second, in RAM only
+  (`/run/waze-on-cluster-journal/samples.log` and its rotations: 6 files
+  of 512 KiB, 3 MiB: the last hour or so), never
+  on the eMMC. Each line has the second's counts: the cluster stream's RTP
+  bytes, packets and frames, its largest frame, the oldest packet's wait
+  in the render's queue and its lost, unparseable and dropped packets
+  (`rtp=bytes/packets/frames max= wait= lost= bad= drop=`) and the
+  pictures given to the cluster's and the HUD's layers (`pic=`), then
+  cluster-render's upload (`up=bytes/frames holds=`), each group with the
+  ms its writer's counts span (`over=`: two of its seconds read in one show
+  as about 2000); each P2P interface's and wlan1's
+  received and sent bytes, and errors (`e`) and drops (`d`) when there are
+  any (`net=`); and the CPU time and run-queue wait in ms of carplay, aapd,
+  the AVB stream handler, the ALSA routing adapter and the tool's own
+  processes, by name and PID, then of each of their threads that ran or
+  waited 0.1 ms or more (`cpu=name/pid:cpu/wait[tid:cpu/wait …]`, from
+  `schedstat`; `?` when its threads cannot be read). Lines with
+  `#` say what changed: a process found or gone (a new PID is a restart),
+  a thread's name and scheduling policy and priority, an interface that
+  appears or goes and its carrier changes, the interface CarPlay's and
+  Android Auto's connections use, the CarPlay Wi-Fi band and frequency
+  patchd reads, the map's state, host and HUD, and each source that cannot
+  be read, with why. Processes are looked for every 10 s.
+- While a wireless CarPlay or Android Auto session runs, patchd keeps the
+  DLT daemon's tracing on, which the daemon needs to take a reader, and
+  raises to INFO only the Cinemo contexts of the app in session (CarPlay's
+  `ACP` or Android Auto's `AAPD`, checked by the app's description, the
+  contexts by theirs); the default log level and every other context stay
+  as they are. A session runs while carplay or aapd holds an established
+  connection to another device whose address is on a P2P interface that is
+  up, or on the bridge the P2P groups are in while one of its P2P ports is
+  up and receives 128 B/s or more (as the Wi-Fi band keeps a session). A
+  restart of carplay or aapd is a new session: its contexts are raised
+  again. 25 s after the session ends, or when patchd stops, the
+  contexts and then the tracing mode go back as they were; one the daemon
+  will not take back is tried again, and the mode goes back regardless.
+  The follow is refused, with its reason in patchd's log, while another
+  DLT reader is open or the daemon's record of this lifecycle holds 400
+  lines, keeping room for **Start capture**; it is tried again at the next
+  session. Of the DLT lines of those two apps, Cinemo's CarPlay receiver's
+  and its audio output's lines about glitches, underruns, lost, late and
+  concealed packets and retransmissions, which Android Auto's player
+  shares, are kept in RAM (the newest 600) and go to Save logs as `audio`
+  in `patchd-logs.json`, with the daemon's time and the message's
+  timestamp. Tracing on writes nothing to the eMMC: the head unit's
+  `dlt.conf` sets no offline trace or log storage.
 - **Save logs** keeps at most 5 archives in `/var/opt/waze-on-cluster/saved`.
   The Logs page serves them to a phone on the car's Wi-Fi hotspot, at the
   address it shows, while the page is open and for 15 minutes after a save.
@@ -490,7 +552,7 @@ as few as it safely can, and native code where it can:
 | `waze-on-cluster` | the render (C++) | `hmi_5000` |
 | `waze-on-cluster-patchd` | the patches and settings (`patchd.js`) and the DLT capture (`dlt_capture.js`) | root |
 | `waze-on-cluster-recovery` | boot recovery's watcher (`woc-recovery`, Rust; `recovery.js` for each start's boot decision) | root |
-| `waze-on-cluster-journal` | the journal keeper (`woc-journal`, Rust), from 10 s after boot | dynamic user |
+| `waze-on-cluster-journal` | the journal keeper and the samples (`woc-journal`, Rust), from 10 s after boot | dynamic user |
 | `waze-on-cluster-logs`, `-logs-fw` | Save logs, only while the Logs page needs them | dynamic user, root |
 
 The DLT capture runs inside patchd: both run as root, and a failure of the

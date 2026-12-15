@@ -317,6 +317,8 @@
 
 namespace crs {
 
+constexpr uint64_t kGuideWarning = 0x01000314;
+
 /* Where a target's scene goes: its slot, content class and scene. On
  * iDrive 8 the slot is a DCSM category and the scene goes as the content
  * offered in it (dcsm27_port.h). */
@@ -590,7 +592,8 @@ public:
      * scene is lost (removed, unmapped, parked again behind other content,
      * or released to yield) with the slot not locked, or moves to another
      * slot (TargetSpec::table_slots), more than kHoldLosses times within
-     * kHoldLossMs. */
+     * kHoldLossMs. Giving way to kGuideWarning, including a park before
+     * the table shows it, is not a loss. */
     void follow(int64_t now_ms);
     static const int kHoldLosses = 3;
     static const int64_t kNoMapping = INT64_MIN / 2;
@@ -734,6 +737,7 @@ public:
     void end_alts(const char *why);
 
 private:
+    enum class ParkLoss { None, Pending, Counted };
     struct Target {
         TargetStatus status;
         bool wanted = false, contend = false, guide_hold = true;
@@ -797,7 +801,7 @@ private:
         /* A hold's losses within kHoldLossMs: when. */
         std::vector<int64_t> losses;
         bool given_up = false;
-        bool lost_parked = false;       /* a hold: parked again, counted as a loss, since last shown */
+        ParkLoss park_loss = ParkLoss::None;
         /* A hold: the box counts as mapped in its slot (follow()), and the
          * last pass that saw it mapped (-1: none). */
         bool boxed = false;

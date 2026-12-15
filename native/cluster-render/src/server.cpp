@@ -499,8 +499,6 @@ Server::Server(Compositor *comp, SlotManager *slots, const std::string &backend)
 Server::~Server()
 {
     for (Client &c : clients_) {
-        for (auto &kv : c.shm)
-            unmap(&kv.second);
         for (int fd : c.fds)
             close(fd);
         close(c.fd);
@@ -628,8 +626,6 @@ void Server::drop_client(size_t i)
         log_info("client %llu (%s) gone, %zu layers and %zu assets removed", (unsigned long long)c.id,
                  c.app.empty() ? "?" : c.app.c_str(), c.refs.size(), c.assets.size());
     comp_->remove_owner(c.id);
-    for (auto &kv : c.shm)
-        unmap(&kv.second);
     for (int fd : c.fds)
         close(fd);
     close(c.fd);
@@ -1181,7 +1177,8 @@ void Server::op_layer(Client &c, const cr::Json &j, int64_t now_ms)
             {"dirty_threshold", 0, 64, (double)vp.dirty_threshold},
             {"settle_ms", 0, 3600000, (double)vp.dirty_settle_ms},
             {"pan_blocks", 0, 1, vp.pan_blocks ? 1.0 : 0.0}, {"stall_ms", 1000, 600000, (double)vp.stall_ms},
-            {"always_packed", 0, 1, vp.always_packed ? 1.0 : 0.0}, {"fresh_ms", 0, 1000, (double)vp.fresh_ms}};
+            {"always_packed", 0, 1, vp.always_packed ? 1.0 : 0.0}, {"fresh_ms", 0, 1000, (double)vp.fresh_ms},
+            {"map_updates", 0, 1, 0}};
         for (auto &e : k)
             if (!num(j, e.key, e.lo, e.hi, &e.cur, &err)) {
                 error(c, "layer", ref, err);
@@ -1197,6 +1194,7 @@ void Server::op_layer(Client &c, const cr::Json &j, int64_t now_ms)
         vp.stall_ms = (int)k[7].cur;
         vp.always_packed = k[8].cur != 0;
         vp.fresh_ms = (int)k[9].cur;
+        vp.map_updates = k[10].cur != 0;
         id = comp_->add_video(c.id, target, lp, vp, now_ms, &err);
     } else if (kind == "image") {
         double iw = lp.rect.w, ih = lp.rect.h, fps = 30;
@@ -1470,11 +1468,7 @@ void Server::on_json(Client &c, const std::string &body, int64_t now_ms)
         c.refs.erase(it);
         c.layer_sent.erase(ref);
         c.frame_error.erase(ref);
-        auto m = c.shm.find(ref);
-        if (m != c.shm.end()) {
-            unmap(&m->second);
-            c.shm.erase(m);
-        }
+        c.shm.erase(ref);
         return;
     }
     op_on_layer(c, op, ref, l, j);
@@ -1492,13 +1486,6 @@ bool seals_shrink(int fd)
 #endif
 
 }  // namespace
-
-void Server::unmap(Client::Shm *m)
-{
-    if (m->map)
-        munmap(m->map, m->size);
-    m->map = nullptr;
-}
 
 void Server::op_shm(Client &c, uint32_t ref, Layer *l, const cr::Json &j)
 {
@@ -1534,19 +1521,14 @@ void Server::op_shm(Client &c, uint32_t ref, Layer *l, const cr::Json &j)
         if (p == MAP_FAILED) {
             why = std::string("mmap: ") + std::strerror(errno);
         } else {
-            m.map = static_cast<uint8_t *>(p);
-            m.size = size;
+            m.map.reset(static_cast<uint8_t *>(p), [size](uint8_t *base) { munmap(base, size); });
             m.slot_bytes = slot_bytes;
             m.slots = slots;
         }
     }
     if (fd >= 0)
         close(fd);
-    auto old = c.shm.find(ref);
-    if (old != c.shm.end()) {
-        unmap(&old->second);
-        c.shm.erase(old);
-    }
+    c.shm.erase(ref);
     if (why.empty())
         c.shm[ref] = m;
     send(c, cr::json_object({{"ev", cr::json_quote("shm")}, {"ref", std::to_string(ref)},
@@ -1566,9 +1548,18 @@ void Server::handle_slot(Client &c, uint32_t ref, Layer *l, unsigned k, int64_t 
     if (why.empty()) {
         if (guard_.on() && !l->ready(now_ms))
             note(c, l->target(), now_ms);   /* its first content */
-        static_cast<VideoLayer *>(l)->offer(m->second.map + cr::kShmHeader + (size_t)k * m->second.slot_bytes, now_ms);
-        /* Copied out: the client may fill the slot again. */
-        __atomic_store_n(reinterpret_cast<uint32_t *>(m->second.map) + k, 0u, __ATOMIC_RELEASE);
+        Client::Shm &buf = m->second;
+        uint32_t *busy = reinterpret_cast<uint32_t *>(buf.map.get()) + k;
+        const uint8_t *px = buf.map.get() + cr::kShmHeader + (size_t)k * buf.slot_bytes;
+        auto *video = static_cast<VideoLayer *>(l);
+        if (buf.slots > 1 && video->video().map_updates && !video->source() &&
+            __atomic_load_n(busy, __ATOMIC_ACQUIRE)) {
+            // The mapping can be replaced while its last frame is waiting.
+            video->offer(px, now_ms, std::shared_ptr<uint32_t>(buf.map, busy));
+        } else {
+            video->offer(px, now_ms);
+            __atomic_store_n(busy, 0u, __ATOMIC_RELEASE);
+        }
         m->second.frames++;
         status_gen_++;
     }

@@ -129,6 +129,7 @@ Kind fields:
 | | `level_bits` | 2 | low bits of each level rounded away (0-3) |
 | | `dirty_threshold` | 8 | tiles differing by at most this many levels are not written (0-64) |
 | | `settle_ms` | 1000 | such a tile is written after this long anyway (0: never) |
+| | `map_updates` | 0 | optional map hint for sparse updates, paced refinement and shared-frame coalescing. Older services ignore it. |
 | | `pan_blocks` | 1 | fast motion as packed 4x4 blocks |
 | | `always_packed` | 0 | optional; 1: every write as packed 4x4 blocks, never the exact atlas. Each update is planned as an exact one (`dirty_threshold`, `settle_ms`, the tiles), and only the blocks in its tiles that changed are written, in place; the whole packed buffer goes only with the layer's first write in a scene or after a failed one, and a still picture writes nothing. Needs `pan_blocks` 1 and `vh` a multiple of 4, else it is off. A target's shared video has it only when all of its videos do. Send it only to a service whose hello has `always_packed` 1 (a service without it ignores it and writes the layer exact); a layer without it is written exact |
 | | `stall_ms` | 6000 | no frame for this long: the layer is stalled (not drawn) |
@@ -194,8 +195,9 @@ one whole atlas each; its first bytes are one 32-bit word a slot, 1 while
 the slot holds a frame the service has not taken. The client sends `shm`
 with the descriptor once a layer is made, and uses the buffer once the
 service's `shm` event has `ok` 1. For a frame it picks a slot whose word is
-0, sets the word to 1, writes the atlas and sends `slot`; the service copies
-the frame out and sets the word to 0. With no slot free, or before `ok`, a
+0, sets the word to 1, writes the atlas and sends `slot`; the service sets
+the word to 0 once it has copied or superseded the frame. With the map
+hint and at least two slots it can hold the newest slot until upload is due. With no slot free, or before `ok`, a
 frame goes whole as an `F` frame. A `shm` for a layer that has one replaces
 it; dropping the layer ends it.
 
