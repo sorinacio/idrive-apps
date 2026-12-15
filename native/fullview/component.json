@@ -1,0 +1,25 @@
+{
+  "id": "fullview",
+  "kind": "tool",
+  "version": "0.1.0",
+  "license": "GPL-3.0-or-later",
+  "title": "FullView",
+  "description": "The FullView app's root part: at every start of the head unit it copies BMW's font where the app can read it, and it has the map on the whole cluster step aside while the steering wheel's phone and media lists show (from the next start of the head unit). Removing it takes its lines out of the cluster renderer's settings.",
+  "requires": {
+    "mgu-deploy": "0.8.35",
+    "cluster-render": "0.9.7"
+  },
+  "uninstallable": true,
+  "mguHmi": ["ID7"],
+  "activate": ["node", "fullview.js", "activate"],
+  "deactivate": ["node", "fullview.js", "deactivate"],
+  "files": [
+    { "path": "fullview.js", "from": "fullview.js", "mode": "0644" },
+    { "path": "font.js", "from": "font.js", "mode": "0644" },
+    { "path": "local_conf.js", "from": "local_conf.js", "mode": "0644" },
+    { "path": "LICENSE", "from": "LICENSE", "mode": "0644" }
+  ],
+  "units": [ { "name": "fullview.service", "from": "systemd/fullview.service" } ],
+  "enable": [ { "unit": "fullview.service", "target": "multi-user.target" } ],
+  "restart": [ "fullview.service" ]
+}

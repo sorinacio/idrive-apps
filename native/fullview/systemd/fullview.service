@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Unit]
+Description=fullview: BMW's font for the FullView app in /dev/shm/fullview, and its panel_yield lines in cluster-render's local conf, at each start
+RequiresMountsFor=/var/opt
+After=local-fs.target
+
+[Service]
+# Root: it reads BMW's font on dataro (sps_8000:mgu_data, 0770), which the
+# app cannot, and writes cluster-render's local conf, root's. It does both
+# once and exits; a font that cannot be read yet (dataro mounted late) is
+# tried every 10 s for up to 5 min (fullview.js). Type=simple: no unit
+# waits for it. RemainAfterExit keeps the unit active once it has exited,
+# and "-" makes any end of it a success, so the unit never stops or fails
+# while the head unit runs and nothing restarts it.
+Type=simple
+ExecStart=-/usr/bin/node /var/opt/fullview/current/fullview.js boot
+RemainAfterExit=yes
+Nice=10
+MemoryLimit=64M
+TasksMax=8
+# No core dump goes to the crash handler.
+LimitCORE=1
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
