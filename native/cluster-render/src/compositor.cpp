@@ -136,6 +136,8 @@ Compositor::~Compositor()
     if (sdf_fx_) gpu_->drop_effect(sdf_fx_);
     for (int fx : edge_fx_)
         if (fx) gpu_->drop_effect(fx);
+    for (int fx : mask_fx_)
+        if (fx) gpu_->drop_effect(fx);
     if (cut_fx_) gpu_->drop_effect(cut_fx_);
 }
 
@@ -185,6 +187,41 @@ bool Compositor::edge_effects()
             log_warn("compositor: no edges for hosts' packed videos: %s", why.c_str());
     }
     return edge_fx_[0] != 0;
+}
+
+/* Compiled at the first mask a host asks for (masks(), all three, before
+ * the host is taken: a host whose mask the renderer refuses is refused),
+ * the atlas's and the direct blocks' both or neither, the indexed blocks'
+ * once those are. Without them a video is drawn unmasked, which a host
+ * taken never asks for. */
+bool Compositor::mask_effects(bool indexed)
+{
+    auto masked = [&](const std::string &picture, std::string *why) {
+        const std::string fs = mask_shader(picture);
+        if (fs.empty()) {
+            *why = "not a picture shader";
+            return 0;
+        }
+        return gpu_->effect(kQuadVertexShader, fs.c_str(), why);
+    };
+    if (!mask_tried_) {
+        mask_tried_ = true;
+        std::string why;
+        if (!(mask_fx_[0] = masked(crk::kAtlasFragmentShader, &why))) {
+            log_warn("compositor: no masks for hosts: %s", why.c_str());
+        } else if (!(mask_fx_[1] = masked(crk::kBlockFragmentShader, &why))) {
+            log_warn("compositor: no masks for hosts' packed videos: %s", why.c_str());
+            gpu_->drop_effect(mask_fx_[0]);
+            mask_fx_[0] = 0;
+        }
+    }
+    if (indexed && mask_fx_[0] && !mask_map_tried_) {
+        mask_map_tried_ = true;
+        std::string why;
+        if (!(mask_fx_[2] = masked(crk::map_block_shader(), &why)))
+            log_warn("compositor: no masks for hosts' map videos: %s", why.c_str());
+    }
+    return mask_fx_[0] && mask_fx_[indexed ? 2 : 1];
 }
 
 uint32_t Compositor::admit(uint64_t owner, int target, int64_t pixel_bytes, std::string *err)
@@ -1970,6 +2007,11 @@ std::string Compositor::scene_text(uint32_t id) const
                           edge_tried_ && !edge_fx_[0] ? ", not drawn here" : "");
             text += b;
         }
+        if (h.edge.masked()) {
+            std::snprintf(b, sizeof b, ", masked along the dials (feather %u)%s", h.edge.feather,
+                          mask_tried_ && !mask_fx_[0] ? ", not drawn here" : "");
+            text += b;
+        }
     }
     return text;
 }
@@ -2406,9 +2448,14 @@ void Compositor::arrange(int64_t now_ms)
             if (e.layer->layer_kind() == LayerKind::Video) {
                 VideoEdge ed = edge_for((int)ti, e);
                 if (ed.on() && !edge_effects())
-                    ed = VideoEdge();
+                    ed.top = ed.bottom = ed.fade = ed.dim = ed.blur = 0;
                 auto *video = static_cast<VideoLayer *>(e.layer.get());
-                if (video->set_edge(ed, edge_fx_[0], edge_fx_[video->dictionary() ? 2 : 1])) {
+                const int kind = video->dictionary() ? 2 : 1;
+                if (ed.masked() && !mask_effects(video->dictionary())) {
+                    ed.mask = 0;
+                    ed.feather = VideoEdge::kFeather;
+                }
+                if (video->set_edge(ed, edge_fx_[0], edge_fx_[kind], mask_fx_[0], mask_fx_[kind])) {
                     t.dirty = true;
                     mark(e, t.arr.order[pos], t);
                 }
@@ -2489,14 +2536,14 @@ VideoEdge Compositor::edge_for(int ti, const Entry &e) const
             continue;
         for (const auto &hk : s.hosts) {
             const Host &h = hk.second;
-            if (!h.shown || !h.edge.on() || x0 < h.rect.x || y0 < h.rect.y || x1 > (int64_t)h.rect.x + h.rect.w ||
+            if (!h.shown || !h.edge.any() || x0 < h.rect.x || y0 < h.rect.y || x1 > (int64_t)h.rect.x + h.rect.w ||
                 y1 > (int64_t)h.rect.y + h.rect.h)
                 continue;
             return clamped(h.edge);
         }
     }
     const LayerHost *lh = layer_hosts_.empty() ? nullptr : layer_host_of(ti, e);
-    return lh && lh->host.edge.on() ? clamped(lh->host.edge) : VideoEdge();
+    return lh && lh->host.edge.any() ? clamped(lh->host.edge) : VideoEdge();
 }
 
 void Compositor::fade(int ti, Target &t, int64_t now_ms)

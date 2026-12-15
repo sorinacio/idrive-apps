@@ -45,7 +45,8 @@
  * and then released. The HUD's layers choose whether it gives way to the
  * stock pop-ups (yield), a client without the field getting it. A scene
  * with layers and a host of the map (layers_and_hosting); a host from a
- * client's layers, with no scene (hosting_from_layers, hosting_from_layers_more, holding_into). A layer's
+ * client's layers, with no scene (hosting_from_layers, hosting_from_layers_more, holding_into), and its
+ * mask over an indexed map (hosting_mask_map). A layer's
  * preload, end to end (preload). A layer's others_fps holding another
  * client's video and releasing it (others_fps). Render state and samplers
  * (render_state_and_samplers). Canvases (canvases_over_socket). Eased curves
@@ -92,6 +93,7 @@
 #include <string>
 #include <vector>
 
+#include "../kit/block_pack.h"
 #include "../kit/yuv_atlas.h"
 #include "../src/log.h"
 #include "../src/service.h"
@@ -3089,6 +3091,59 @@ static void hosting_from_layers()
     a.host(h);
     r.pump(100);
 
+    /* The mask: the hosted picture's own quads drawn by the mask's effect,
+     * with the mode, the feather and the quad's rect on the panel. */
+    auto masked_quads = [&](std::string *uni) {
+        int n = 0;
+        const auto *mg = r.gpu.graph("panel");
+        for (int q : mg->visible()) {
+            const auto &fq = mg->shown.quads.at(q);
+            if (!fq.uniforms.count("u_mask"))
+                continue;
+            n++;
+            if (uni) {
+                char t[200];
+                const std::vector<float> &m = fq.uniforms.at("u_mask"), &s = fq.uniforms.at("u_mask_sz");
+                std::snprintf(t, sizeof t, "%g %g %d %d %u %u", m[0], m[1], (int)m[2] - fq.r.x, (int)m[3] - fq.r.y,
+                              (unsigned)s[0] - fq.r.w, (unsigned)s[1] - fq.r.h);
+                *uni = t;
+            }
+        }
+        return n;
+    };
+    cr::Host mh = h;
+    mh.mask_mode = 1;
+    mh.mask_feather = 84;
+    a.host(mh);
+    r.pump(100);
+    std::string mu;
+    const int masked = masked_quads(&mu);
+    ok("layer hosts: a mask draws the hosted video faded, with its mode, feather and rect",
+       masked == 1 && mu == "1 84 0 0 0 0" && b.hosts.count("map") && b.hosts["map"].shown);
+    mh.mask_feather = 0;   /* the default */
+    a.host(mh);
+    r.pump(100);
+    masked_quads(&mu);
+    ok("layer hosts: a mask without mask_feather: 52 px", mu == "1 52 0 0 0 0");
+    a.host(h);
+    r.pump(100);
+    ok("layer hosts: the mask ended: the video drawn by its own effect again",
+       masked_quads(nullptr) == 0 && b.hosts.count("map") && b.hosts["map"].shown);
+    {
+        Raw raw(r.path);
+        raw.send("{\"op\":\"hello\",\"app\":\"raw\",\"proto\":1}");
+        raw.send("{\"op\":\"host\",\"into\":\"panel\",\"target\":\"map\",\"x\":0,\"y\":0,\"w\":100,\"h\":50,"
+                 "\"mask_mode\":2}");
+        raw.send("{\"op\":\"host\",\"into\":\"panel\",\"target\":\"map\",\"x\":0,\"y\":0,\"w\":100,\"h\":50,"
+                 "\"mask_mode\":1,\"mask_feather\":200}");
+        r.pump(100);
+        const std::string got = raw.events();
+        ok("layer hosts: refused: mask_mode past 1, a feather past 160",
+           got.find("mask_mode must be") != std::string::npos && got.find("mask_feather must be") != std::string::npos);
+    }
+    a.host(h);
+    r.pump(100);
+
     /* Refusals; a host with no layer drawn waits and blocks nobody. */
     cr::Host own = h;
     own.target = "panel";
@@ -3274,6 +3329,128 @@ static void hosting_from_layers()
        !b.hosts.count("map") && told.back().into.empty());
     const int removed = std::system(("rm -rf " + root).c_str());
     (void)removed;
+}
+
+/* A host's mask over a moving map whose packed blocks are indexed
+ * (map_updates, 1088x480), the producer's video in the panel as
+ * waze-on-cluster puts it: the atlas's quad drawn by the atlas shader with
+ * mask_alpha(), the packed one, once the budget packs a frame, by the
+ * indexed blocks' with it and its u_indexed, both with the mode, feather
+ * and rect, the status naming the mask; the mask ended: each drawn by its
+ * own effect again, the packed one still indexed; a feather below 28
+ * refused; a renderer refusing the masked shaders refuses a masked host
+ * (never drawn unmasked) and takes one without a mask. */
+static void hosting_mask_map()
+{
+    Rig r(2000 * 1024);
+    cr::Client a("theme", r.path), b("producer", r.path);
+    Events ea, eb;
+    ea.wire(a);
+    eb.wire(b);
+    r.clients = {&a, &b};
+    r.pump(50);
+    ok("host mask: the hello says the service takes it", a.takes_host_mask() && b.takes_host_mask());
+    cr::LayerOptions bg;
+    bg.target = "panel";
+    bg.x = 0; bg.y = 0; bg.w = 1920; bg.h = 720;
+    const uint32_t art = a.effect(bg, cr::EffectOptions{"#version 100\nvoid main(){gl_FragColor=vec4(0.0);}", "", 0});
+    cr::Host h;
+    h.into = "panel";
+    h.target = "map";
+    h.x = 416; h.y = 120; h.w = 1088; h.h = 480;
+    cr::Host mh = h;
+    mh.mask_mode = 1;
+    mh.mask_feather = 60;
+    a.host(mh);
+    cr::LayerOptions hl;
+    hl.target = "panel";
+    hl.x = 416; hl.y = 120; hl.w = 1088; hl.h = 480;
+    hl.hosted = "map";
+    cr::VideoOptions vo;
+    vo.map_updates = true;
+    vo.stall_ms = 600000;
+    const uint32_t video = b.video(hl, vo);
+    const std::string atlas_fs = mask_shader(crk::kAtlasFragmentShader),
+                      map_fs = mask_shader(crk::map_block_shader());
+    /* the panel's quads drawn by fs (shown or not), and their u_mask */
+    auto quads_of = [&](const std::string &fs, std::string *uni) {
+        int n = 0;
+        const FakeGraph *g = r.gpu.graph("panel");
+        for (const auto &kv : g ? g->shown.quads : std::map<int, FakeQuad>()) {
+            auto e = r.gpu.effects.find(kv.second.effect);
+            if (e == r.gpu.effects.end() || e->second != fs)
+                continue;
+            n++;
+            if (uni && kv.second.uniforms.count("u_mask") && kv.second.uniforms.count("u_mask_sz")) {
+                const std::vector<float> &m = kv.second.uniforms.at("u_mask"), &s = kv.second.uniforms.at("u_mask_sz");
+                char t[120];
+                std::snprintf(t, sizeof t, "%g %g %g %g %g %g", m[0], m[1], m[2], m[3], s[0], s[1]);
+                *uni = t;
+            }
+        }
+        return n;
+    };
+    for (int i = 0; i < 30; i++) {
+        const std::vector<uint8_t> f = atlas(i * 3);
+        b.frame(video, f.data(), f.size(), (uint64_t)i + 1);
+        r.pump(40);
+    }
+    std::string au, bu;
+    const int atlas_q = quads_of(atlas_fs, &au), block_q = quads_of(map_fs, &bu);
+    const FakeGraph *g = r.gpu.graph("panel");
+    bool indexed = false;
+    for (const auto &kv : g ? g->shown.quads : std::map<int, FakeQuad>())
+        indexed = indexed || (r.gpu.effects.count(kv.second.effect) && r.gpu.effects[kv.second.effect] == map_fs &&
+                              kv.second.uniforms.count("u_indexed"));
+    ok("host mask: the map's atlas and indexed packed quads drawn by the masked shaders, with mode, feather and rect",
+       eb.layer[video] == "shown" && b.hosts.count("map") && b.hosts["map"].into == "panel" && atlas_q == 1 &&
+           block_q == 1 && indexed && au == "1 60 416 120 1088 480" && bu == au && !atlas_fs.empty() && !map_fs.empty() &&
+           map_fs.find("u_indexed") != std::string::npos && map_fs.find("u_opacity * mask_alpha()") != std::string::npos);
+    ok("host mask: the theme's layer shown, the status names the mask",
+       ea.layer[art] == "shown" && has(r.svc->server().status_text(r.now), "masked along the dials (feather 60); live"));
+    a.host(h);
+    r.pump(200);
+    int own = 0;
+    g = r.gpu.graph("panel");
+    for (const auto &kv : g ? g->shown.quads : std::map<int, FakeQuad>()) {
+        auto e = r.gpu.effects.find(kv.second.effect);
+        own += e != r.gpu.effects.end() && (e->second == crk::kAtlasFragmentShader || e->second == crk::map_block_shader());
+    }
+    ok("host mask: ended: the atlas and the indexed packed quad drawn by their own effects again",
+       quads_of(atlas_fs, nullptr) == 0 && quads_of(map_fs, nullptr) == 0 && own == 2 && b.hosts.count("map") &&
+           eb.layer[video] == "shown");
+    Raw raw(r.path);
+    raw.send("{\"op\":\"hello\",\"app\":\"raw\",\"proto\":1}");
+    raw.send("{\"op\":\"host\",\"into\":\"panel\",\"target\":\"map\",\"x\":0,\"y\":0,\"w\":100,\"h\":50,"
+             "\"mask_mode\":1,\"mask_feather\":20}");
+    r.pump(100);
+    ok("host mask: a mask_feather below 28 refused", has(raw.events(), "mask_feather must be"));
+    ok("host mask: mask_shader() of anything but a picture shader: none",
+       mask_shader("#version 100\nvoid main(){gl_FragColor=vec4(0.0);}").empty() && mask_shader("").empty() &&
+           mask_shader(crk::kBlockFragmentShader).find("vec4(mix(c0, c1, w), u_opacity * mask_alpha());\n}") !=
+               std::string::npos);
+    {
+        /* A renderer refusing the masked shaders: a masked host refused,
+         * never drawn unmasked; one without a mask taken. */
+        Rig q;
+        q.gpu.reject = "mask_alpha";
+        Raw t(q.path);
+        t.send("{\"op\":\"hello\",\"app\":\"raw\",\"proto\":1}");
+        t.send("{\"op\":\"layer\",\"ref\":1,\"target\":\"panel\",\"kind\":\"effect\",\"x\":0,\"y\":0,"
+               "\"w\":1920,\"h\":720,\"fs\":\"#version 100\\nvoid main(){gl_FragColor=vec4(0.0);}\"}");
+        t.send("{\"op\":\"host\",\"into\":\"panel\",\"target\":\"map\",\"x\":144,\"y\":76,\"w\":1632,\"h\":540,"
+               "\"mask_mode\":1}");
+        q.pump(300);
+        const std::string refused = t.events();
+        t.send("{\"op\":\"host\",\"into\":\"panel\",\"target\":\"map\",\"x\":144,\"y\":76,\"w\":1632,\"h\":540}");
+        q.pump(300);
+        const std::string all = t.events();   /* every event since the hello */
+        ok("host mask: a renderer refusing its shaders: the masked host refused, an unmasked one taken and live",
+           has(refused, "mask_mode: the renderer cannot draw the mask") && !has(refused, "\"ev\":\"hosting\"") &&
+               all.find("\"ev\":\"error\"") == all.rfind("\"ev\":\"error\"") &&
+               has(all, "\"ev\":\"hosting\",\"target\":\"map\",\"into\":\"panel\",\"state\":\"live\"") &&
+               has(q.svc->server().status_text(q.now), "raw hosts map from its layers on panel at 1632x540+144+76"));
+    }
 }
 
 /* Hosts from layers with a third target, hud: two hosted targets, each with
@@ -5395,6 +5572,7 @@ int main()
     scene_sequence_ticks();
     layers_and_hosting();
     hosting_from_layers();
+    hosting_mask_map();
     hosting_from_layers_more();
     holding_into();
     preload();

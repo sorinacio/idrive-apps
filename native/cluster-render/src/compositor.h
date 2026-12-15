@@ -328,6 +328,10 @@ public:
     /* Text layers can be made: the renderer compiled their shaders, at the
      * first call. */
     bool texts();
+    /* A host's mask can be drawn: the renderer compiled the masked picture
+     * shaders (mask_shader()) of the atlas and of the direct and the
+     * indexed blocks, at the first call. */
+    bool masks() { return mask_effects(true); }
 
     /* A new asset, owned by a client; 0 with *err when refused. */
     uint32_t add_asset(uint64_t owner, int target, const AssetParams &ap, std::string *err);
@@ -966,6 +970,10 @@ private:
     int edge_fx_[3] = {};   /* atlas, direct blocks, indexed blocks */
     bool edge_tried_ = false;
     bool edge_effects();
+    int mask_fx_[3] = {};   /* mask_shader() of the atlas's, direct blocks', indexed blocks'; 0: none */
+    bool mask_tried_ = false, mask_map_tried_ = false;
+    /* The masks for a video's picture, its blocks indexed or not. */
+    bool mask_effects(bool indexed);
     /* The edge of the host whose rect holds e's video on target ti, or none. */
     VideoEdge edge_for(int ti, const Entry &e) const;
     int cut_fx_ = 0;   /* the cut-outs' quads (cutout()), compiled at the first */

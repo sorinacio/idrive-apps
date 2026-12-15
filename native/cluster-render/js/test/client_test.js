@@ -318,6 +318,13 @@ async function main() {
     ok('layer host: hosted again, with an edge',
         await until(() => hosted[hosted.length - 1] === 'map:panel:1:560', 2000) &&
         thm.layerHosts.get('map').msg.edge_top === 30);
+    const maskRefused = et.refused.length;
+    thm.host('panel', { target: 'map', x: 700, y: 160, w: 560, h: 400, mask_mode: 1, mask_feather: 84 });
+    const masked = sentByThm[sentByThm.length - 1];
+    await sleep(150);
+    ok('layer host: a mask: the hello says the service draws it; sent with mask_mode and mask_feather, taken',
+        thm.hostMask === true && masked.op === 'host' && masked.mask_mode === 1 && masked.mask_feather === 84 &&
+        await until(() => hostingThm[hostingThm.length - 1] === 'map:live', 2000) && et.refused.length === maskRefused);
     thm.host('nowhere', { target: 'map', x: 700, y: 160, w: 560, h: 400 });
     ok('layer host: a move to an unknown target refused: the service ends the host, the client forgets it', await until(() =>
         !thm.layerHosts.has('map') && hosted[hosted.length - 1] === 'map:-' &&
@@ -357,6 +364,11 @@ async function main() {
     ok('layer host: a service that takes it: the kept host sent',
         sentByThm.length === n + 1 && sentByThm[n].op === 'host' && sentByThm[n].shown === 0);
     await until(() => hosted[hosted.length - 1] === 'map:panel:0:560', 2000);
+    thm.host('panel', { target: 'map', x: 700, y: 160, w: 560, h: 400, shown: false, mask_mode: 1, mask_feather: 84 });
+    const unmasked = sentByThm[sentByThm.length - 1];
+    ok('layer host: to a service whose hello lacks host_mask, sent without the mask, kept with it',
+        thm.hostMask === false && unmasked.op === 'host' && !('mask_mode' in unmasked) && !('mask_feather' in unmasked) &&
+        thm.layerHosts.get('map').msg.mask_mode === 1 && thm.layerHosts.get('map').msg.mask_feather === 84);
     thm.host('panel', { target: 'map', x: 700, y: 160, w: 560, h: 400 });
     ok('layer host: shown', await until(() => hosted[hosted.length - 1] === 'map:panel:1:560', 2000));
     /* Cut-outs: the service takes them; kept, and sent once a hello says so. */

@@ -271,13 +271,20 @@ struct Host {
     /* the edge drawn on the hosted picture (sent, all five, with edge_top or
      * edge_bottom; the event never carries it) */
     unsigned edge_top = 0, edge_bottom = 0, edge_fade = 0, edge_dim = 0, edge_blur = 0;
+    /* the mask along the cluster's dials (mask_mode 1; sent with it, and
+     * mask_feather when set; the event never carries them). A host from
+     * layers sends them only to a service whose hello has host_mask
+     * (takes_host_mask()); a scene's host sends them as they are (an older
+     * service ignores them, and draws the picture unmasked). */
+    unsigned mask_mode = 0, mask_feather = 0;
     bool operator==(const Host &o) const
     {
         return target == o.target && into == o.into && x == o.x && y == o.y && w == o.w && h == o.h &&
                src_x == o.src_x && src_y == o.src_y && src_w == o.src_w && src_h == o.src_h && shown == o.shown &&
                hide == o.hide &&
                edge_top == o.edge_top && edge_bottom == o.edge_bottom && edge_fade == o.edge_fade &&
-               edge_dim == o.edge_dim && edge_blur == o.edge_blur;
+               edge_dim == o.edge_dim && edge_blur == o.edge_blur && mask_mode == o.mask_mode &&
+               mask_feather == o.mask_feather;
     }
     bool operator!=(const Host &o) const { return !(*this == o); }
 };
@@ -517,6 +524,8 @@ public:
     bool takes_host_layers() const { return host_layers_; }
     /* The service's hello takes a host's hide (Host::hide). */
     bool takes_host_hide() const { return host_hide_; }
+    /* The service's hello takes a host's mask (Host::mask_mode, mask_feather). */
+    bool takes_host_mask() const { return host_mask_; }
     /* The service's hello takes a video layer's fresh_ms. */
     bool takes_fresh_ms() const { return fresh_ms_; }
     /* The service's hello takes canvases (CanvasOptions). */
@@ -619,7 +628,8 @@ private:
     /* Every layer, part, bind and animation made so far: the late() ones
      * not held, or the rest. */
     void replay(bool late);
-    std::string host_json(const std::pair<std::string, std::string> &by, const Host &h) const;
+    /* mask false: without its mask_mode and mask_feather */
+    std::string host_json(const std::pair<std::string, std::string> &by, const Host &h, bool mask = true) const;
     /* A scene's kept edit lines as one edit message, oldest first. */
     std::string edits_json(uint32_t ref, const Layer &l) const;
     bool next_image(std::string *msg);
@@ -668,9 +678,14 @@ private:
     bool samplers_ = false;         /* and samplers */
     bool host_layers_ = false;      /* and hosts from layers */
     bool host_hide_ = false;        /* and a host's hide */
+    bool host_mask_ = false;        /* and a host's mask */
     bool fresh_ms_ = false;         /* and a video layer's fresh_ms */
-    /* Hosts from this client's layers: by hosted target, (into, message). */
-    std::map<std::string, std::pair<std::string, std::string>> layer_hosts_;
+    /* Hosts from this client's layers: by hosted target, into and the
+     * message, plain without its mask (to a service without host_mask). */
+    struct LayerHost {
+        std::string into, json, plain;
+    };
+    std::map<std::string, LayerHost> layer_hosts_;
     bool canvas_ = false;           /* and canvases */
     bool curves_ = false;           /* and eased curves */
     bool nodes_ = false;            /* and pivots and parents */

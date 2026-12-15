@@ -173,7 +173,7 @@ void Client::disconnect(int64_t now_ms)
     }
     for (auto &kv : layers_)
         kv.second.sent = false;
-    repeats_ = always_packed_ = preload_ = others_fps_ = render_state_ = samplers_ = host_layers_ = host_hide_ = fresh_ms_ = canvas_ = curves_ = nodes_ = draw_ = instances_ = cube_ = values_ = shm_frames_ = bin_slot_ = scene_anim_ = over_order_ = text_ = false;
+    repeats_ = always_packed_ = preload_ = others_fps_ = render_state_ = samplers_ = host_layers_ = host_hide_ = host_mask_ = fresh_ms_ = canvas_ = curves_ = nodes_ = draw_ = instances_ = cube_ = values_ = shm_frames_ = bin_slot_ = scene_anim_ = over_order_ = text_ = false;
     shm_.clear();
     shm_due_.clear();
     if (cur_fd_ >= 0)
@@ -269,6 +269,7 @@ void Client::read_events()
             samplers_ = j["samplers"] == "1";
             host_layers_ = j["host_layers"] == "1";
             host_hide_ = j["host_hide"] == "1";
+            host_mask_ = j["host_mask"] == "1";
             fresh_ms_ = j["fresh_ms"] == "1";
             canvas_ = j["canvas"] == "1";
             curves_ = j["curves"] == "1";
@@ -291,7 +292,7 @@ void Client::read_events()
             /* after the layers, which went at connect */
             if (host_layers_)
                 for (const auto &kv : layer_hosts_)
-                    queue(kv.second.second);
+                    queue(host_mask_ ? kv.second.json : kv.second.plain);
             /* Canvases and the layers drawn in them only to a service that
              * takes them: an older one would draw such a layer on screen;
              * fonts and text layers likewise. */
@@ -325,7 +326,7 @@ void Client::read_events()
              * (one sent since, into another target, still holds) */
             if (j["op"] == "host" && j.count("into")) {
                 auto lh = layer_hosts_.find(j["target"]);
-                if (lh != layer_hosts_.end() && lh->second.first == j["into"])
+                if (lh != layer_hosts_.end() && lh->second.into == j["into"])
                     layer_hosts_.erase(lh);
             }
             if (on_error)
@@ -990,7 +991,7 @@ void Client::scene(uint32_t ref, const SceneOptions &so)
 }
 
 /* A host message: by is ("ref", the scene's) or ("into", a target's name). */
-std::string Client::host_json(const std::pair<std::string, std::string> &by, const Host &h) const
+std::string Client::host_json(const std::pair<std::string, std::string> &by, const Host &h, bool mask) const
 {
     std::vector<std::pair<std::string, std::string>> kv = {
         {"op", json_quote("host")}, by,             {"target", json_quote(h.target)}, {"x", num(h.x)},
@@ -1004,6 +1005,11 @@ std::string Client::host_json(const std::pair<std::string, std::string> &by, con
         kv.insert(kv.end(), {{"edge_top", num(h.edge_top)}, {"edge_bottom", num(h.edge_bottom)},
                              {"edge_fade", num(h.edge_fade)}, {"edge_dim", num(h.edge_dim)},
                              {"edge_blur", num(h.edge_blur)}});
+    if (mask && h.mask_mode) {
+        kv.push_back({"mask_mode", num(h.mask_mode)});
+        if (h.mask_feather)
+            kv.push_back({"mask_feather", num(h.mask_feather)});
+    }
     return json_object(kv);
 }
 
@@ -1025,11 +1031,14 @@ bool Client::host(const Host &h)
 {
     if (h.into.empty() || h.target.empty() || h.into == h.target)
         return false;
-    const std::string json = host_json({"into", json_quote(h.into)}, h);
-    layer_hosts_[h.target] = {h.into, json};   /* into another target: the service moves it */
-    /* to an older service nothing: it would refuse it (no such scene) */
+    const std::pair<std::string, std::string> by = {"into", json_quote(h.into)};
+    const std::string json = host_json(by, h);
+    /* into another target: the service moves it */
+    const LayerHost &lh = layer_hosts_[h.target] = LayerHost{h.into, json, h.mask_mode ? host_json(by, h, false) : json};
+    /* to an older service nothing: it would refuse it (no such scene); the
+     * mask only to a service that draws it */
     if (ready_ && host_layers_) {
-        queue(json);
+        queue(host_mask_ ? lh.json : lh.plain);
         send_now();
     }
     return true;
@@ -1043,7 +1052,7 @@ void Client::unhost(const std::string &target)
      * target, whatever its into */
     if (ready_ && host_layers_) {
         queue(json_object({{"op", json_quote("unhost")},
-                           {"into", json_quote(it != layer_hosts_.end() ? it->second.first : std::string())},
+                           {"into", json_quote(it != layer_hosts_.end() ? it->second.into : std::string())},
                            {"target", json_quote(target)}}));
         send_now();
     }
