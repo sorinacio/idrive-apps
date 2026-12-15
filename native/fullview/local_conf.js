@@ -210,7 +210,7 @@ function ensure(file) {
     var add = KEYS.filter(function (k) { return !set[k]; });
     if (!add.length) {
         var own = KEYS.filter(function (k) { return lines(text).map(stripEnd).indexOf(LINES[k]) < 0; });
-        return { changed: false, added: [], status: 'cluster-render\'s local conf sets ' + KEYS.join(' and ') +
+        return { changed: false, added: [], status: file + ' sets ' + KEYS.join(' and ') + ' already' +
             (own.length ? ' (' + own.join(', ') + ' the owner\'s, kept)' : ' (the lines of this tool)') };
     }
     var nl = text.indexOf('\n');
