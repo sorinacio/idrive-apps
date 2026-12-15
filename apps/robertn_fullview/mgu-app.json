@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "id": "robertn_fullview",
+  "version": "0.1.0",
+  "tree": "package",
+  "modules": [
+    "src/robertn_fullview.js",
+    "src/fullview.js",
+    "src/bc_widget.js",
+    "src/mask.js",
+    "src/map_size_hold.js",
+    "src/data_dir.js",
+    "src/ttf_glyphs.js",
+    "src/i18n.js",
+    "src/locales.js",
+    "src/cluster_render_client.js",
+    "src/cluster_render_text.js"
+  ],
+  "sdk": [
+    "oap-sdk/src/core/OnlineApp.js",
+    "oap-sdk/src/logging/logging",
+    "oap-sdk/src/someip/someipBuilders"
+  ],
+  "fastStart": true
+}

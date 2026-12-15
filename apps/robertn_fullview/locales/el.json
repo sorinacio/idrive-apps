@@ -1,0 +1,32 @@
+{
+  "hmiLanguages": [
+    "GRIECHISCH"
+  ],
+  "rhmiTexts": [
+    "el_GR"
+  ],
+  "words": {
+    "Map on whole cluster": "Χάρτης σε όλα τα όργανα",
+    "Map on the whole cluster": "Χάρτης σε όλα τα όργανα",
+    "Waiting for Cluster renderer": "Αναμονή για Cluster renderer",
+    "Update Cluster renderer": "Ενημερώστε το Cluster renderer",
+    "No speed from the car": "Καμία ταχύτητα από το όχημα",
+    "BMW font can't be read": "Δεν είναι δυνατή η ανάγνωση της γραμματοσειράς BMW",
+    "On the whole cluster": "Σε όλα τα όργανα",
+    "Waiting: {0}": "Αναμονή: {0}",
+    "Average consumption": "Μέση κατανάλωση",
+    "Range": "Αυτονομία",
+    "Trip": "Διαδρομή",
+    "Fuel": "Καύσιμο",
+    "Electric": "Ηλεκτρικό",
+    "Total": "Συνολικά",
+    "Battery": "Μπαταρία",
+    "Distance": "Απόσταση",
+    "Driving time": "Χρόνος οδήγησης",
+    "Average speed": "Μέση ταχύτητα",
+    "Off": "Ανενεργό",
+    "Cluster map: {0}": "Χάρτης στα όργανα: {0}",
+    "Waiting for the phone": "Αναμονή για το τηλέφωνο",
+    "Hidden while BMW navigation guides": "Κρυμμένος όσο καθοδηγεί η πλοήγηση BMW"
+  }
+}

@@ -1,0 +1,185 @@
+# Map on whole cluster (robertn_fullview)
+
+The CarPlay or Android Auto map that Maps on cluster shows in BMW's map
+window, over the whole instrument cluster instead: the map fills the middle
+of the cluster and fades out along the dials, BMW's own dial rings and
+bottom strip show through, the speed is drawn over the left dial and the
+on-board computer's pages on the right. For iDrive 7 cars with the KOMBI4
+cluster (the 1920x720 panel).
+
+It is an app of its own, beside Maps on cluster: it changes nothing of
+Maps on cluster, waze-on-cluster or cluster-render, and uninstalling it
+puts everything back as it was.
+
+## Using it
+
+The app's page has one box, **Map on the whole cluster**, and a line under
+it that says where the map is or why it is still in BMW's window. The box
+is ticked once the app is installed (installing it is the choice); untick it
+to keep the map in BMW's window.
+
+The **BC button** on the turn-signal stalk, while the map is on the whole
+cluster, turns the on-board computer's pages on the right: average
+consumption, range, trip, and an empty page (the map alone). The page last
+turned to is shown again after a restart. **Held** for 1.5 s it turns the
+app on or off, as the box does. A press held between 1.2 and 1.5 s does
+nothing (on BMW's own widget a long press resets the average shown). The app
+starts with the head unit, so the button works with its page closed.
+
+The line under the box:
+
+| Line | Why |
+|---|---|
+| On the whole cluster | shown |
+| Off | the box unticked |
+| Cluster map: Off | the map is off on the cluster in Maps on cluster |
+| Waiting for Cluster renderer | cluster-render is not running or not connected yet |
+| Update Cluster renderer | cluster-render cannot host the map from layers, draw text or take a blend of its own (needs 0.9.7), or refused the mask |
+| Hidden while BMW navigation guides | BMW's own route guides, so Maps on cluster has taken the map away |
+| Waiting for the phone | waze-on-cluster shows no phone map (no stream, a blank or frozen picture, not running) |
+| No speed from the car | no speed from Vehicle2 for 2 s |
+| BMW font can't be read (...) | none of the font's copies can be read, with each one's reason |
+| Waiting: ... | cluster-render has not put the map on the panel yet, in its own words |
+
+## Needs
+
+- **cluster-render 0.9.7**: hosting from layers (`host_layers`), text
+  layers (`text`) and the render state of an effect layer
+  (`render_state`).
+- **waze-on-cluster 0.16.7** with Maps on cluster, the map on the cluster.
+  The map size at runtime (below) needs a waze-on-cluster with the
+  `map-size` command; without it the app goes on without it.
+- **The `fullview` tool 0.1.0**: a root helper that copies BMW's font
+  (`/mnt/dataro/dataro2/hmi/common/font/BMWTARG.ttf`, which an app cannot
+  read) to `/dev/shm/fullview/BMWTARG.ttf`, mode 0644.
+
+## How it works
+
+`src/fullview.js` connects to cluster-render as `robertn_fullview` while
+the box is ticked and Maps on cluster has the map on the cluster
+(`cluster` not 0 in `/var/opt/waze-on-cluster/map.state.conf`).
+
+**The host.** Its layers on the `panel` target host the `map` target
+(cluster-render's PROTOCOL.md, "Hosting from layers"): `host('panel',
+{ target: 'map', x: 144, y: 76, w: 1632, h: 540, src_x: 0, src_y: 50,
+src_w: 1088, src_h: 360 })`, the map's rows 50 to 410 at 1.5 times over the
+panel's middle, the rect Hyperionism's Cockpit+ fitted to the KOMBI4's
+dials. waze-on-cluster then draws the map there, just under the app's
+lowest layer on the panel, instead of in BMW's window.
+
+**The mask** (`src/mask.js`). The app's lowest layer is an effect layer over
+the whole panel (class `content`, under the readouts' `overlay`), so the map
+is drawn just under it. Its fragment shader works out, for each panel pixel
+(`v_uv` times 1920x720), the alpha `a` of a curve that follows the KOMBI4's
+dial bezels, the top of the panel and the bottom strip: 1 where the map is
+whole, falling to 0 over 52 px towards the dials. It is drawn with a blend
+that multiplies what is already drawn there by it, colour and alpha alike:
+`blend_src: 'zero', blend_dst: 'src_alpha', blend_src_alpha: 'zero',
+blend_dst_alpha: 'src_alpha'` (PROTOCOL.md, "Render state"). The map's
+colour and alpha fade out along the dials, and where `a` is 0 the panel is
+left transparent. No texture, one curve a pixel, 0 at once outside the
+host's rect. The curve is the one Cockpit+ fitted on the car
+(github.com/Hyperionism/idrive7-cockpit-plus, `native/fullview-patch.js`,
+GPL-3.0) without its brightness term, as the fork's cluster-render had it in
+its masked host (`mask_alpha()`); `maskAlpha()` is the same curve in
+JavaScript, for the tests and the safe area.
+
+This relies on the KOMBI compositing the panel by its alpha, so BMW's gauges,
+drawn under the panel, show through where the panel is transparent. The
+fork's masked host did the same (the map's own alpha faded out over a
+transparent panel) and it worked on a G05.
+
+The map is hosted only once cluster-render says the mask is drawn (its
+layer `shown`), and the host ended as soon as it is not (waiting, suspended
+under another app's exclusive layer, refused), so the map is never on the
+panel without it.
+
+**The readouts.** The speed (Vehicle2 `statusCarSpeed2`, as the stock
+speedometer reads it: +2.5 % and 1.5 km/h) over the left dial's middle, and
+the on-board computer's pages (KombiIF, Efficiencytainment2) over the right
+one, where the KOMBI takes BMW's widget away while the map covers the
+cluster: text layers in the head unit's BMW font, read at
+`/dev/shm/fullview/BMWTARG.ttf` (the fullview tool's copy), then
+`/dev/shm/waze-on-cluster/BMWTARG.ttf` (patchd's, on a waze-on-cluster that
+makes one), then BMW's own path, again every 10 s while none can be read
+(`src/ttf_glyphs.js`). The pages' words are in the display language, in
+English where the font lacks its letters.
+
+**When.** On the whole cluster only while every one of these holds; else
+every layer is hidden and the host ended, so the map goes back to BMW's
+1088x480 window and the stock speed shows, and the line says why:
+
+- the box ticked; Maps on cluster has the map on the cluster;
+- cluster-render connected, its hello with `host_layers`, `text` and
+  `render_state`, and the mask not refused;
+- waze-on-cluster shows the phone's map: its status (`state`) `showing`, or
+  `starting` (the stream live, its layer waiting for its slot), and not
+  `bmw_route` (BMW's own route, which takes the map away: hidden at once).
+  Once on the whole cluster the map may be gone for 4 s before the app
+  gives up (a host moves waze-on-cluster's layer, which waits a moment), and
+  after that it is not back for 5 s. So the speed never sits over BMW's
+  gauges with no map under it for long;
+- a speed read in the last 2 s (read every 0.5 s, so a car standing still
+  counts);
+- the BMW font read.
+
+The app stopping or crashing does the same: cluster-render ends a gone
+client's hosts and layers.
+
+waze-on-cluster's status is read from `/run/waze-on-cluster/status.json`
+(the same line as its control socket's `status` event, written beside it
+for readers that do not take the socket, 0644, at most once a second, gone
+while it does not run), every second. Its control socket has one owner,
+Maps on cluster's page: a second connection is told `busy` and closed, so
+this app does not take it.
+
+**The map size** (`src/map_size_hold.js`). While the box is ticked the app
+holds a request on waze-on-cluster's patchd (`/dev/shm/waze-on-cluster/
+patch.sock`, the `map-size` command): BMW's own 1088x480, with the safe area
+(where the phone keeps its cards) the part of the map the driver sees whole:
+
+```json
+{"cmd":"map-size","w":1088,"h":480,"safe":"476x278+306+94","owner":"robertn_fullview"}
+```
+
+`safe` is worked out by `mask.safeRect()`: the largest rectangle, centred
+between the dials, of panel pixels inside the host's rect where the mask is
+1 and clear of the speed and the pages, turned into map pixels through the
+host's source rect, rounded inward to even numbers. The request lives while
+the connection is open: the app keeps it open while the box is ticked,
+connects again and asks again when patchd closes it (1, 2, 5, 10, then
+every 30 s), and gives it back only when the box is unticked (or the BC
+button held): a size change ends the phone's session, which then connects
+again, so a hide never gives it back. A patchd without the command (no
+answer in 15 s, or refused) or one that turns the request away is logged
+once and the app goes on without it.
+
+## Files
+
+- `/var/opt/public/oap/oap_<uid>/data/fullview.json`: the box,
+  `{"on": true|false}` (none: on).
+- `/var/opt/public/oap/oap_<uid>/data/bc_widget.json`: the page last
+  turned to.
+
+## Building and testing
+
+```sh
+node apps/robertn_fullview/tools/build.js         # the source package (and the locales, the RHMI texts)
+node release/release.js build robertn_fullview    # as the release builds it
+node apps/robertn_fullview/tools/test.js          # every test (CI runs it)
+node apps/robertn_fullview/tools/make_icon.js     # the tile icon
+```
+
+The tests drive `fullview.js` with a fake cluster-render, Vehicle2, files and
+map-size hold (`test_fullview.js`), the on-board computer's pages and the BC
+button (`test_bc_widget.js`), the map-size request with fake connections and
+through a real socket with patchd's own request handling
+(`test_map_size.js`), the mask, its shader and the safe area (`test_mask.js`;
+with `glslangValidator` on the machine the shader is compiled too), the app
+itself against a fake SDK, a fake patchd and its page (`test_page.js`), the
+languages (`test_i18n.js`) and the package (`test_package.js`).
+
+## License
+
+GPL-3.0-or-later. `src/cluster_render_client.js` (MPL-2.0) and
+`src/cluster_render_text.js` are cluster-render's own, copied unmodified.

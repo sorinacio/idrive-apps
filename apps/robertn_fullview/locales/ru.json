@@ -1,0 +1,32 @@
+{
+  "hmiLanguages": [
+    "RUSSISCH"
+  ],
+  "rhmiTexts": [
+    "ru_RU"
+  ],
+  "words": {
+    "Map on whole cluster": "Карта на все приборы",
+    "Map on the whole cluster": "Карта на все приборы",
+    "Waiting for Cluster renderer": "Ожидание Cluster renderer",
+    "Update Cluster renderer": "Обновите Cluster renderer",
+    "No speed from the car": "Нет скорости от автомобиля",
+    "BMW font can't be read": "Не удаётся прочитать шрифт BMW",
+    "On the whole cluster": "На все приборы",
+    "Waiting: {0}": "Ожидание: {0}",
+    "Average consumption": "Средний расход",
+    "Range": "Запас хода",
+    "Trip": "Поездка",
+    "Fuel": "Топливо",
+    "Electric": "Электро",
+    "Total": "Всего",
+    "Battery": "Батарея",
+    "Distance": "Расстояние",
+    "Driving time": "Время в пути",
+    "Average speed": "Средняя скорость",
+    "Off": "Выкл.",
+    "Cluster map: {0}": "Карта на приборах: {0}",
+    "Waiting for the phone": "Ожидание телефона",
+    "Hidden while BMW navigation guides": "Скрыта во время ведения по маршруту навигацией BMW"
+  }
+}

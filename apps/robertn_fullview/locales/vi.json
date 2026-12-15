@@ -1,0 +1,32 @@
+{
+  "hmiLanguages": [
+    "VIETNAMESISCH"
+  ],
+  "rhmiTexts": [
+    "vi_VN"
+  ],
+  "words": {
+    "Map on whole cluster": "Bản đồ trên toàn bảng đồng hồ",
+    "Map on the whole cluster": "Bản đồ trên toàn bảng đồng hồ",
+    "Waiting for Cluster renderer": "Đang chờ Cluster renderer",
+    "Update Cluster renderer": "Hãy cập nhật Cluster renderer",
+    "No speed from the car": "Không có tốc độ từ xe",
+    "BMW font can't be read": "Không thể đọc phông chữ BMW",
+    "On the whole cluster": "Trên toàn bảng đồng hồ",
+    "Waiting: {0}": "Đang chờ: {0}",
+    "Average consumption": "Tiêu thụ trung bình",
+    "Range": "Quãng đường còn lại",
+    "Trip": "Chuyến đi",
+    "Fuel": "Nhiên liệu",
+    "Electric": "Điện",
+    "Total": "Tổng",
+    "Battery": "Pin",
+    "Distance": "Quãng đường",
+    "Driving time": "Thời gian lái",
+    "Average speed": "Tốc độ trung bình",
+    "Off": "Tắt",
+    "Cluster map: {0}": "Bản đồ trên bảng đồng hồ: {0}",
+    "Waiting for the phone": "Đang chờ điện thoại",
+    "Hidden while BMW navigation guides": "Ẩn khi dẫn đường BMW đang chỉ đường"
+  }
+}

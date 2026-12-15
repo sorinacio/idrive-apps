@@ -1,0 +1,32 @@
+{
+  "hmiLanguages": [
+    "ARABISCH"
+  ],
+  "rhmiTexts": [
+    "ar_AE"
+  ],
+  "words": {
+    "Map on whole cluster": "الخريطة على كامل لوحة العدادات",
+    "Map on the whole cluster": "الخريطة على كامل لوحة العدادات",
+    "Waiting for Cluster renderer": "بانتظار Cluster renderer",
+    "Update Cluster renderer": "حدّث Cluster renderer",
+    "No speed from the car": "لا توجد سرعة من السيارة",
+    "BMW font can't be read": "تعذّرت قراءة خط BMW",
+    "On the whole cluster": "على كامل لوحة العدادات",
+    "Waiting: {0}": "بانتظار: {0}",
+    "Average consumption": "متوسط الاستهلاك",
+    "Range": "المدى",
+    "Trip": "الرحلة",
+    "Fuel": "الوقود",
+    "Electric": "كهربائي",
+    "Total": "الإجمالي",
+    "Battery": "البطارية",
+    "Distance": "المسافة",
+    "Driving time": "مدة القيادة",
+    "Average speed": "متوسط السرعة",
+    "Off": "إيقاف",
+    "Cluster map: {0}": "خريطة لوحة العدادات: {0}",
+    "Waiting for the phone": "بانتظار الهاتف",
+    "Hidden while BMW navigation guides": "مخفية أثناء توجيه ملاحة BMW"
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "hmiLanguages": [
+    "SPANISCH__US"
+  ],
+  "rhmiTexts": [
+    "es_MX"
+  ],
+  "words": {
+    "Map on whole cluster": "Mapa en todo el tablero",
+    "Map on the whole cluster": "Mapa en todo el tablero",
+    "Waiting for Cluster renderer": "Esperando a Cluster renderer",
+    "Update Cluster renderer": "Actualiza Cluster renderer",
+    "No speed from the car": "Sin velocidad del vehículo",
+    "BMW font can't be read": "No se puede leer la fuente de BMW",
+    "On the whole cluster": "En todo el tablero",
+    "Waiting: {0}": "Esperando: {0}",
+    "Average consumption": "Consumo promedio",
+    "Range": "Autonomía",
+    "Trip": "Viaje",
+    "Fuel": "Combustible",
+    "Electric": "Eléctrico",
+    "Total": "Total",
+    "Battery": "Batería",
+    "Distance": "Distancia",
+    "Driving time": "Tiempo de manejo",
+    "Average speed": "Velocidad promedio",
+    "Off": "Desactivado",
+    "Cluster map: {0}": "Mapa en el tablero: {0}",
+    "Waiting for the phone": "Esperando el teléfono",
+    "Hidden while BMW navigation guides": "Oculto mientras guía la navegación de BMW"
+  }
+}
