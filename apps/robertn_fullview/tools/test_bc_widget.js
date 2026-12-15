@@ -99,7 +99,7 @@ async function main() {
     const data = {
         statusBordcomputerAverage: { consumptionAverage1BC1: 64, consumptionAverage2BC2: 70, speedAverage1BC1: 543,
             statusUnitOfMeasurementConsumptionBC: 1 },
-        statusBordcomputerElectricData: { consumptionAverageElectricBC1: 182 },
+        statusBordcomputerElectricData: { consumptionAverageElectricBC1: 1820 },
         statusBordcomputerTravelData: { wayPassed: 123, rideDurationHours: 1, rideDurationMinutes: 5 },
         statusRangeTankStatus: { range: 521 },
         displayRangeElectricVehicle: { displayRangeElectricVehicle: 32 },
@@ -116,6 +116,8 @@ async function main() {
         displayRangeElectricVehicle: { displayRangeElectricVehicle: 4095 } }).rows.map((r) => r[1]), ['--', '--', '--'], 'invalid markers: dashes');
     eq(bc.pageOf('consumption', { statusBordcomputerAverage: { consumptionAverage1BC1: 0, consumptionAverage2BC2: 71 } }).rows[0][1],
         '7.1 l/100 km', 'BC1 empty: BC2');
+    eq(bc.pageOf('consumption', { statusBordcomputerElectricData: { consumptionAverageElectricBC1: 1494 } }).rows[1][1],
+        '14.9 kWh/100 km', 'the electric average in hundredths: what a G05 xDrive45e sent (1494), not 149.4');
     eq(['LITER_PRO_100_KM', 2, 'MPG_US', 4, undefined].map(bc.consumptionUnit), ['l100', 'mpgUk', 'mpgUs', 'kmL', 'l100'], 'the consumption units');
     eq([bc.fuelText(6.4, 'mpgUk'), bc.fuelText(6.4, 'mpgUs'), bc.fuelText(5, 'kmL'), bc.fuelText(null, 'l100')],
         ['44.1 mpg', '36.8 mpg', '20.0 km/l', '--'], 'mpg and km/l from l/100 km');

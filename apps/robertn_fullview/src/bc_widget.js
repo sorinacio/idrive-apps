@@ -126,10 +126,12 @@ function pageOf(name, d, tr) {
     }
     let fuel = valid(avg.consumptionAverage1BC1, 4095);
     if (fuel === null || fuel === 0) fuel = valid(avg.consumptionAverage2BC2, 4095);
+    /* in hundredths of a kWh/100 km: a G05 xDrive45e sent 1494, 14.9 (a
+     * tenth, 149.4, is no car's average) */
     const ev = valid(elec.consumptionAverageElectricBC1, 4095);
     return { title: t('Average consumption'), rows: [
         [t('Fuel'), fuelText(fuel === null ? null : fuel / 10, consumptionUnit(avg.statusUnitOfMeasurementConsumptionBC))],
-        [t('Electric'), ev === null || ev === 0 ? DASH : decimal(ev / 10) + ' kWh/100 km']] };
+        [t('Electric'), ev === null || ev === 0 ? DASH : decimal(ev / 100) + ' kWh/100 km']] };
 }
 
 /* The pages' titles and labels, their words through tr (t by default): the

@@ -105,7 +105,7 @@ English where the font lacks its letters. Each font (the digits, the unit,
 the pages' words and their values, each with its shadow) is an atlas of
 its own characters only; one the font would draw as a box (a glyph read
 wrong) is left out, and the log names it, with each font's glyphs and
-atlas size.
+atlas size. The electric average is BMW's in hundredths of a kWh/100 km.
 
 **When.** On the whole cluster only while every one of these holds; else
 every layer is hidden and the host ended, so the map goes back to BMW's
