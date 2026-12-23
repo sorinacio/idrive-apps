@@ -1,14 +1,13 @@
 {
   "schema": 1,
   "id": "robertn_fullview",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "tree": "package",
   "modules": [
     "src/robertn_fullview.js",
     "src/fullview.js",
     "src/bc_widget.js",
     "src/mask.js",
-    "src/map_size_hold.js",
     "src/data_dir.js",
     "src/ttf_glyphs.js",
     "src/i18n.js",

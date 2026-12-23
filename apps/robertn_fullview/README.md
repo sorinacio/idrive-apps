@@ -34,7 +34,7 @@ The line under the box:
 | Off | the box unticked |
 | Cluster map: Off | the map is off on the cluster in Maps on cluster |
 | Waiting for Cluster renderer | cluster-render is not running or not connected yet |
-| Update Cluster renderer | cluster-render cannot host the map from layers with its mask along the dials or draw text (needs the fork's 0.9.70, below), or refused the masked host |
+| Update Cluster renderer | cluster-render cannot host the map from layers in a map layout with its mask along the dials or draw text (needs the fork's 0.11.90, below), or refused the masked host |
 | Hidden while BMW navigation guides | BMW's own route guides, so Maps on cluster has taken the map away |
 | Waiting for the phone | waze-on-cluster shows no phone map (no stream, a blank or frozen picture, not running) |
 | No speed from the car | no speed from Vehicle2 for 2 s |
@@ -43,15 +43,15 @@ The line under the box:
 
 ## Needs
 
-- **cluster-render 0.9.70**, the fork's test build (Robert's 0.9.7 with a
-  host's mask): hosting from layers (`host_layers`), the mask that fades
-  the hosted map out along the dials (`host_mask`) and text layers
-  (`text`). On a cluster-render without `host_mask` (Robert's 0.9.7) the
-  map is not put on the panel at all: it would be drawn unmasked over
-  BMW's gauges.
-- **waze-on-cluster 0.16.7** with Maps on cluster, the map on the cluster.
-  The map size at runtime (below) needs a waze-on-cluster with the
-  `map-size` command; without it the app goes on without it.
+- **cluster-render 0.11.90**, the fork's test build (Robert's 0.11.0 with a
+  host's mask): hosting from layers (`host_layers`), in a map layout
+  (`host_layout`) with a place for the turn card (`host_card`), the mask
+  that fades the hosted map out along the dials (`host_mask`) and text
+  layers (`text`). On a cluster-render without `host_mask` (Robert's own)
+  or `host_layout` the map is not put on the panel at all: it would be
+  drawn unmasked over BMW's gauges, or stretched.
+- **waze-on-cluster 0.20.3** with Maps on cluster, the map on the cluster:
+  its map layouts (from 0.18.0) and the turn card's place (from 0.20.0).
 - **The `fullview` tool 0.1.0**: a root helper that copies BMW's font
   (`/mnt/dataro/dataro2/hmi/common/font/BMWTARG.ttf`, which an app cannot
   read) to `/dev/shm/fullview/BMWTARG.ttf`, mode 0644.
@@ -64,11 +64,11 @@ the box is ticked and Maps on cluster has the map on the cluster
 
 **The host.** Its layers on the `panel` target host the `map` target
 (cluster-render's PROTOCOL.md, "Hosting from layers"): `host('panel',
-{ target: 'map', x: 144, y: 76, w: 1632, h: 540, src_x: 0, src_y: 50,
-src_w: 1088, src_h: 360, mask_mode: 1, mask_feather: 52 })`, the map's rows
-50 to 410 at 1.5 times over the panel's middle, the rect Hyperionism's
-Cockpit+ fitted to the KOMBI4's dials. waze-on-cluster then draws the map
-there, just under the app's text layers on the panel (the host's anchor),
+{ target: 'map', x: 144, y: 76, w: 1632, h: 540, layout:
+'robertn_fullview/whole', mask_mode: 1, mask_feather: 52, card_x: 960,
+card_top: 140, card_w: 520, card_bottom: 556 })`, over the panel's middle,
+the rect Hyperionism's Cockpit+ fitted to the KOMBI4's dials. waze-on-cluster
+then draws the map there, at that size (the layout, below), just under the app's text layers on the panel (the host's anchor),
 instead of in BMW's window. The host goes once the text layers are shown
 and ends before they hide.
 
@@ -135,26 +135,32 @@ while it does not run), every second. Its control socket has one owner,
 Maps on cluster's page: a second connection is told `busy` and closed, so
 this app does not take it.
 
-**The map size** (`src/map_size_hold.js`). While the box is ticked the app
-holds a request on waze-on-cluster's patchd (`/dev/shm/waze-on-cluster/
-patch.sock`, the `map-size` command): BMW's own 1088x480, with the safe area
-(where the phone keeps its cards) the part of the map the driver sees whole:
+**The map layout** (waze-on-cluster README.md, "Map layouts"). The app
+declares one layout in `package/cluster-map-layouts.json`, which Maps on
+cluster's patchd reads while the app is installed:
 
 ```json
-{"cmd":"map-size","w":1088,"h":480,"safe":"476x278+306+94","owner":"robertn_fullview"}
+{ "name": "whole", "w": 1632, "h": 540, "safe": { "w": 716, "h": 416, "x": 458, "y": 66 } }
 ```
 
-`safe` is worked out by `mask.safeRect()`: the largest rectangle, centred
-between the dials, of panel pixels inside the host's rect where the mask is
-1 and clear of the speed and the pages, turned into map pixels through the
-host's source rect, rounded inward to even numbers. The request lives while
-the connection is open: the app keeps it open while the box is ticked,
-connects again and asks again when patchd closes it (1, 2, 5, 10, then
-every 30 s), and gives it back only when the box is unticked (or the BC
-button held): a size change ends the phone's session, which then connects
-again, so a hide never gives it back. A patchd without the command (no
-answer in 15 s, or refused) or one that turns the request away is logged
-once and the app goes on without it.
+The phone gets it at its next connection and draws its map at 1632x540, the
+size of the host's rect, so the map is drawn one to one. `safe` (where the
+phone keeps its car arrow and route) is worked out by `mask.safeRect()`:
+the largest rectangle, centred between the dials, of panel pixels inside
+the host's rect where the mask is 1 and clear of the speed and the pages,
+rounded inward to even numbers (`tools/test_mask.js` checks the file
+against it). The host names the layout; ending the host puts the map back
+in BMW's window as `woc/map`. Neither changes the phone's session: the box
+and the BC button turn the map on or off without a reconnect. Until the
+phone connects again after the app is installed, Maps on cluster crops the
+layout's shape from the whole 1920x720 picture, and its app says **Map
+layouts: Applies at next phone connection**.
+
+**The turn card.** The host gives Maps on cluster's turn card a place
+(PROTOCOL.md "The host's turn card"): centred at x 960, its top at y 140 or
+its bottom at y 556, at most 520 px wide, inside the part the mask leaves
+whole. Maps on cluster's **Turn card** setting picks the top or the bottom,
+or none.
 
 ## Files
 
@@ -172,14 +178,13 @@ node apps/robertn_fullview/tools/test.js          # every test (CI runs it)
 node apps/robertn_fullview/tools/make_icon.js     # the tile icon
 ```
 
-The tests drive `fullview.js` with a fake cluster-render, Vehicle2, files and
-map-size hold, and the pages' fonts in every language on a TrueType font of
-the machine when it has one (`test_fullview.js`), the on-board computer's
-pages and the BC button (`test_bc_widget.js`), the map-size request with
-fake connections and through a real socket with patchd's own request
-handling (`test_map_size.js`), the mask's curve against cluster-render's
-own and the safe area (`test_mask.js`), the app
-itself against a fake SDK, a fake patchd and its page (`test_page.js`), the
+The tests drive `fullview.js` with a fake cluster-render, Vehicle2 and
+files, and the pages' fonts in every language on a TrueType font of the
+machine when it has one (`test_fullview.js`), the on-board computer's pages
+and the BC button (`test_bc_widget.js`), the mask's curve against
+cluster-render's own, the safe area and the layout file through Maps on
+cluster's own check (`test_mask.js`), the app itself against a fake SDK, a
+fake patchd it must leave alone and its page (`test_page.js`), the
 languages (`test_i18n.js`) and the package (`test_package.js`).
 
 ## License

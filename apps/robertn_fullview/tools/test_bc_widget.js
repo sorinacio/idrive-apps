@@ -16,7 +16,7 @@
  * the full view: the pages drawn on the panel with the speed, turned only
  * while shown, hidden with it, in English when the font lacks the
  * language's letters; a long press, wired as the app wires it, turning the
- * app's own setting off (closed, the map size given back, kept) and on
+ * app's own setting off (closed, kept) and on
  * again, with the page closed and whether the pages show or not.
  */
 const assert = require('assert');
@@ -233,14 +233,7 @@ async function main() {
         host(into, o) { this.hosts.set(o.target, o); return true; }
         unhost(t) { this.hosts.delete(t); }
         drop(ref) { this.layers.delete(ref); }
-        hello() { this.hostLayers = this.hostMask = this.texts = true; this.ready = true; this.emit('ready'); }
-    }
-    class FakeMapSize extends EventEmitter {
-        constructor() { super(); this.calls = []; }
-        hold() { this.calls.push('hold'); }
-        release() { this.calls.push('release'); }
-        close() { this.calls.push('close'); }
-        status() { return { state: 'off', reason: '' }; }
+        hello() { this.hostLayers = this.hostMask = this.hostLayout = this.texts = true; this.ready = true; this.emit('ready'); }
     }
     const fakeTtf = {
         BMW_FONT: '/fake/BMWTARG.ttf', latinOnly: false,
@@ -257,8 +250,7 @@ async function main() {
         buildTypedProxy: () => Promise.resolve({ init: () => Promise.resolve(), waitUntilAvailable: () => Promise.resolve(),
             statusCarSpeed2: { subscribe: (cb) => { v.speedSubs.push(cb); return Promise.resolve(); }, getValue: () => Promise.reject(new Error('x')) } })
     };
-    const mapSize = new FakeMapSize();
-    const view = new fv.FullView({ log, someipBuilders: sp, ClusterRender: FakeCr, text, ttf: fakeTtf, widget: r.w, mapSize,
+    const view = new fv.FullView({ log, someipBuilders: sp, ClusterRender: FakeCr, text, ttf: fakeTtf, widget: r.w,
         settingFile: '/fake/fullview.json', stateFile: '/fake/map.state.conf', statusFile: '/fake/status.json',
         readFile: (f) => { if (files[f] === undefined) throw new Error('ENOENT'); return files[f]; },
         writeFile: (f, s) => { files[f] = s; },
@@ -289,7 +281,7 @@ async function main() {
     r.s.send('IndicatorSteeringColumn', stalk(0));
     eq([at(W.x, W.title).text, at(W.x, W.label + W.row).text, at(W.x, W.value + W.row).text], ['Range', 'Total', '521 km'],
         'BC pressed: the next page, its values');
-    eq([view.setting(), mapSize.calls], [true, ['hold']], 'a click: the setting as it was');
+    eq(view.setting(), true, 'a click: the setting as it was');
     v.now += fv.STALE_MS + 1;
     view._update();
     eq(texts().filter((l) => l.visible).length, 0, 'no fresh speed: the speed and the pages hidden together');
@@ -308,8 +300,7 @@ async function main() {
     /* ---- held: the app's own setting ---- */
     r.s.send('IndicatorSteeringColumn', stalk(0x40));
     r.c.advance(bc.LONG_MS);
-    eq([view.setting(), files['/fake/fullview.json'], mapSize.calls], [false, '{"on":false}\n', ['hold', 'release']],
-        'held: the setting off at once, while still held, kept, the map size given back');
+    eq([view.setting(), files['/fake/fullview.json']], [false, '{"on":false}\n'], 'held: the setting off at once, while still held, kept');
     eq([view.status().shown, cr.ready, cr.closed, cr.hosts.size], [false, false, 1, 0],
         'the full view off: unhosted, the connection closed (cluster-render drops its layers)');
     r.c.advance(2000);
@@ -325,8 +316,7 @@ async function main() {
     r.s.send('IndicatorSteeringColumn', stalk(0x40));
     r.c.advance(bc.LONG_MS + 100);
     r.s.send('IndicatorSteeringColumn', stalk(0));
-    eq([view.setting(), files['/fake/fullview.json'], mapSize.calls.slice(-1)[0]], [true, '{"on":true}\n', 'hold'],
-        'held again: on, kept, the map size asked for again');
+    eq([view.setting(), files['/fake/fullview.json']], [true, '{"on":true}\n'], 'held again: on, kept');
     FakeCr.last.hello();
     v.speedSubs.forEach((cb) => cb({ speedVehicleCentreOfGravity: 3200 }));
     await flush();

@@ -4,22 +4,21 @@
 /**
  * Drives src/fullview.js (the map on the whole cluster) with a fake
  * cluster-render client, a fake Vehicle2, fake files (the setting, Maps on
- * cluster's map settings, waze-on-cluster's status), a fake map-size hold
- * and fake glyphs, and checks src/ttf_glyphs.js on a TrueType font of this
+ * cluster's map settings, waze-on-cluster's status) and fake glyphs, and checks src/ttf_glyphs.js on a TrueType font of this
  * machine when it has one.
  *
  *   node tools/test_fullview.js
  *
- * Covers: on by default (no setting kept), off when kept off; the map size
- * held from the start while on, given back only when the setting goes off
- * (never for a hide); the map off on the cluster in Maps on cluster: not
- * connected; on: connected as the app, nothing shown or hosted on a
- * cluster-render without host_layers, host_mask or text, no effect layer of
- * the app's at all, the layers shown once waze-on-cluster shows the phone's
- * map and a speed was read, then the map hosted on the panel (HOST, with
- * mask_mode 1 and mask_feather 52) under them, the host ended before they
- * hide; the speed as the stock speedometer reads it; back to BMW's window,
- * the map size kept, for each of: BMW's route guiding, the phone's map not
+ * Covers: on by default (no setting kept), off when kept off; the map off on
+ * the cluster in Maps on cluster: not connected; on: connected as the app,
+ * nothing shown or hosted on a cluster-render without host_layers,
+ * host_mask, host_layout or text, no effect layer of the app's at all, the
+ * layers shown once waze-on-cluster shows the phone's map and a speed was
+ * read, then the map hosted on the panel (HOST: in the app's layout
+ * robertn_fullview/whole, at its size, with mask_mode 1 and mask_feather 52,
+ * and the turn card's place) under them, the host ended before they hide;
+ * the speed as the stock speedometer reads it; back to BMW's window for each
+ * of: BMW's route guiding, the phone's map not
  * shown (after MAP_LOST_MS, and not back before MAP_BACK_MS), no status
  * from waze-on-cluster, no speed for STALE_MS, the masked host refused
  * (until the next hello), the connection lost (a service without host_mask
@@ -28,7 +27,7 @@
  * then BMW's own, again every FONT_RETRY_MS; a glyph that would draw a box
  * (oddGlyph) left out of the pages' fonts, logged, and the digits without a
  * font; each font logged once with its glyphs and atlas; the setting off:
- * closed and the map size given back, kept off; the line under the box for
+ * unhosted and closed, kept off; the line under the box for
  * each state, the host's own state included; on a TrueType font of this
  * machine: the pages' label and value fonts in every language inside their
  * atlases and cluster-render's limits, each page's lines inside their
@@ -59,6 +58,7 @@ class FakeCr extends EventEmitter {
         this.ready = false;
         this.hostLayers = true;
         this.hostMask = true;
+        this.hostLayout = true;
         this.texts = true;
         this.refs = 1;
         this.layers = new Map();
@@ -97,14 +97,6 @@ class FakeCr extends EventEmitter {
     shownCount() { return [...this.layers.values()].filter((l) => (l.kind === 'text' || l.kind === 'effect') && l.visible).length; }
 }
 
-class FakeMapSize extends EventEmitter {
-    constructor() { super(); this.calls = []; this.held = false; }
-    hold() { this.calls.push('hold'); this.held = true; }
-    release() { this.calls.push('release'); this.held = false; }
-    close() { this.calls.push('close'); this.held = false; }
-    status() { return { state: this.held ? 'held' : 'off', reason: '' }; }
-}
-
 /* glyphs of a fake font: every char a filled 10x20 box above the baseline;
  * the fonts at paths in `have` read, the others ENOENT */
 const fakeTtf = {
@@ -136,11 +128,10 @@ function rig(files) {
             });
         }
     };
-    r.mapSize = new FakeMapSize();
     const log = { info: (m) => r.logs.push('info: ' + m), warn: (m) => r.logs.push('warn: ' + m) };
     FakeCr.last = null;
     r.view = new fv.FullView({
-        log, someipBuilders: r.someip, ClusterRender: FakeCr, text, ttf: fakeTtf, mapSize: r.mapSize,
+        log, someipBuilders: r.someip, ClusterRender: FakeCr, text, ttf: fakeTtf,
         settingFile: SETTING, stateFile: STATE, statusFile: STATUS,
         readFile: (f) => { if (r.files[f] === undefined) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); return r.files[f]; },
         writeFile: (f, s) => { r.files[f] = s; },
@@ -175,9 +166,21 @@ async function main() {
     eq(['showing', 'starting', 'idle', 'frozen', 'error', 'off', 'unsupported'].map((s) => fv.mapShown({ ev: 'status', state: s })),
         [true, true, false, false, false, false, false], 'the phone\'s map shown: showing, or starting (its layer waiting for its slot)');
     eq([fv.mapShown({ state: 'showing', bmw_route: 1 }), fv.mapShown(null)], [false, false], 'not while BMW\'s route guides; none without a status');
-    eq(fv.HOST, { target: 'map', x: 144, y: 76, w: 1632, h: 540, src_x: 0, src_y: 50, src_w: 1088, src_h: 360,
-        mask_mode: 1, mask_feather: 52 },
-        'the host: the map\'s rows 50-410 at 1.5 times over the panel\'s middle, faded by cluster-render along the dials (feather 52)');
+    eq(fv.HOST, { target: 'map', x: 144, y: 76, w: 1632, h: 540, layout: 'robertn_fullview/whole',
+        mask_mode: 1, mask_feather: 52, card_x: 960, card_top: 140, card_w: 520, card_bottom: 556 },
+        'the host: the map in the app\'s layout over the panel\'s middle, faded by cluster-render along the dials (feather 52), the turn card centred');
+    eq([fv.LAYOUT, fv.HOST.w, fv.HOST.h, 'src_w' in fv.HOST], [{ name: 'whole', w: 1632, h: 540 }, 1632, 540, false],
+        'the layout at the size of its place: the map drawn one to one, the whole of it');
+    const card = fv.CARD;
+    ok(card.card_x - card.card_w / 2 >= fv.HOST.x && card.card_x + card.card_w / 2 <= fv.HOST.x + fv.HOST.w &&
+        card.card_top >= fv.HOST.y && card.card_bottom <= fv.HOST.y + fv.HOST.h && card.card_top < card.card_bottom,
+        'the turn card\'s place inside the host\'s rect (cluster-render refuses one outside)');
+    let cardWhole = true;
+    for (let x = card.card_x - card.card_w / 2; x < card.card_x + card.card_w / 2; x += 2)
+        [card.card_top, card.card_bottom - 1].forEach((y) => { if (mask.maskAlpha(x + 0.5, y + 0.5) < 1) cardWhole = false; });
+    ok(cardWhole, 'and where the mask leaves the map whole, so the card is not drawn over the dials');
+    ok(fv.KEEP_OUT.every((k) => k.x + k.w <= card.card_x - card.card_w / 2 || k.x >= card.card_x + card.card_w / 2),
+        'clear of the speed and the on-board computer\'s pages');
     eq(mask.FEATHER, 52, 'the feather mask.js\'s curve is drawn at');
     eq([fv.SETTING_FILE.indexOf('/var/opt/public/oap/oap_'), /\/data\/fullview\.json$/.test(fv.SETTING_FILE)], [0, true],
         'the setting kept in the app\'s data folder');
@@ -188,25 +191,23 @@ async function main() {
     let r = rig();
     eq(r.view.setting(), true, 'no setting kept: on');
     r.view.start();
-    eq(r.mapSize.calls, ['hold'], 'on: the map size held from the start');
     ok(FakeCr.last && FakeCr.last.connected === 1 && FakeCr.last.app === 'robertn_fullview', 'on: connected to cluster-render as the app');
     await r.flush();
     eq(r.proxyFor, ['de.bmw.infotainment.vehicle.Vehicle2', '1'], 'the speed from Vehicle2');
     eq([r.code(), r.line()], ['render', 'Waiting for Cluster renderer'], 'not connected yet: the line says so');
     r.view.stop();
-    eq([r.mapSize.calls.slice(-1)[0], FakeCr.last.closed], ['close', 1], 'stopped: the map size\'s connection closed with the app\'s');
+    eq(FakeCr.last.closed, 1, 'stopped: closed');
 
     /* ---- kept off ---- */
     r = rig({ [SETTING]: '{"on":false}\n' });
     r.view.start();
-    eq([r.view.setting(), FakeCr.last, r.mapSize.held, r.line()], [false, null, false, 'Off'], 'kept off: nothing connected, no map size, Off');
+    eq([r.view.setting(), FakeCr.last, r.line()], [false, null, 'Off'], 'kept off: nothing connected, Off');
     eq(rig({ [SETTING]: 'not json' }).view.setting(), true, 'a setting that does not read: on');
 
     /* ---- the map off on the cluster ---- */
     r = rig({ [STATE]: 'cluster = 0\nhud = 1\n' });
     r.view.start();
     eq([FakeCr.last, r.code(), r.line()], [null, 'cluster', 'Cluster map: Off'], 'the map off on the cluster: not connected, says so');
-    eq(r.mapSize.calls, ['hold'], 'the map size held all the same (the setting is on)');
     r = rig({ [STATE]: undefined });
     r.view.start();
     ok(FakeCr.last, 'no map settings saved: the map on the cluster (the default)');
@@ -224,9 +225,11 @@ async function main() {
     eq(r.code(), 'old', 'no text: the same');
     cr.hello({ texts: true, hostLayers: false });
     eq(r.code(), 'old', 'no host_layers: the same');
+    cr.hello({ hostLayers: true, hostLayout: false });
+    eq([r.code(), cr.hosts.size], ['old', 0], 'no host_layout (a cluster-render before 0.10.0): the map would be BMW\'s, stretched: the same');
     r.now += fv.STALE_MS + 1;
-    cr.hello({ hostLayers: true });
-    eq([r.code(), r.line()], ['speed', 'No speed from the car'], 'all three, no fresh speed: BMW\'s window');
+    cr.hello({ hostLayout: true });
+    eq([r.code(), r.line()], ['speed', 'No speed from the car'], 'all four, no fresh speed: BMW\'s window');
     eq([cr.hosts.size, cr.texts_().length, cr.effects().length], [0, 0, 0], 'nothing hosted, no text made, and no effect layer');
     let changes = 0;
     r.view.on('change', () => { changes++; });
@@ -236,7 +239,8 @@ async function main() {
     eq(cr.effects().length, 0, 'no mask layer of the app\'s: cluster-render masks the map as it draws it');
     const h = cr.hosts.get('map');
     eq(h, Object.assign({ into: 'panel' }, fv.HOST), 'the map hosted on the panel, at HOST');
-    eq([h.mask_mode, h.mask_feather], [1, 52], 'with its mask: faded out along the dials by cluster-render');
+    eq([h.layout, h.mask_mode, h.mask_feather], ['robertn_fullview/whole', 1, 52],
+        'in the app\'s layout, with its mask: faded out along the dials by cluster-render');
     eq(cr.sent, ['show', 'show', 'show', 'show', 'host'], 'hosted once its layers (the host\'s anchor) are shown');
     eq(r.line(), 'Waiting: \u2014', 'hosted, cluster-render not heard yet');
     cr.emit('hosting', 'map', { state: 'waiting', reason: 'panel is not on screen (off)' });
@@ -271,7 +275,6 @@ async function main() {
     eq([r.view.status().shown, cr.hosts.has('map'), cr.shownCount()], [false, false, 0], 'BMW\'s route guides: unhosted, every layer hidden');
     eq(cr.sent.slice(-5), ['unhost', 'hide', 'hide', 'hide', 'hide'], 'the host ended first, then its anchor hidden');
     eq(r.line(), 'Hidden while BMW navigation guides', 'the line: why');
-    eq(r.mapSize.calls, ['hold'], 'the map size kept');
     await r.flush();
     r.files[STATUS] = wazeStatus('showing');
     r.tick();
@@ -287,7 +290,6 @@ async function main() {
     await later(1000);
     eq([r.view.status().shown, cr.hosts.has('map'), r.code(), r.line()], [false, false, 'map', 'Waiting for the phone'],
         'gone for MAP_LOST_MS: BMW\'s window, the line says so');
-    eq(r.mapSize.calls, ['hold'], 'the map size kept');
     r.files[STATUS] = wazeStatus('starting', { reason: 'the stock map holds the slot' });
     await later(1000);
     eq(r.view.status().shown, false, 'the map back: not again before MAP_BACK_MS');
@@ -313,7 +315,6 @@ async function main() {
     await r.flush();
     eq([r.view.status().shown, cr.hosts.has('map'), cr.shownCount()], [true, true, 4], 'the speed back: shown again');
     eq([cr.texts_().length, cr.effects().length], [4, 0], 'the same layers, none made again');
-    eq(r.mapSize.calls, ['hold'], 'the map size kept through every hide');
 
     /* ---- the masked host refused (a renderer that cannot draw the mask) ---- */
     const hosts = cr.sent.filter((s) => s === 'host').length;
@@ -351,14 +352,12 @@ async function main() {
 
     /* ---- the setting off and on ---- */
     r.view.setSetting(false);
-    eq([r.files[SETTING], r.mapSize.calls, cr.closed, cr.hosts.has('map')], ['{"on":false}\n', ['hold', 'release'], 1, false],
-        'off: kept, the map size given back, unhosted and closed');
+    eq([r.files[SETTING], cr.closed, cr.hosts.has('map')], ['{"on":false}\n', 1, false], 'off: kept, unhosted and closed');
     eq([r.view.status().on, r.line()], [false, 'Off'], 'the line: Off');
     r.view.setSetting(false);
-    eq(r.mapSize.calls.length, 2, 'off again: nothing');
+    eq(cr.closed, 1, 'off again: nothing');
     r.view.setSetting(true);
-    eq([r.files[SETTING], r.mapSize.calls.slice(-1)[0], FakeCr.last !== cr], ['{"on":true}\n', 'hold', true],
-        'on: kept, held again, connected anew');
+    eq([r.files[SETTING], FakeCr.last !== cr], ['{"on":true}\n', true], 'on: kept, connected anew');
 
     /* ---- the BMW font ---- */
     fakeTtf.have = new Set();

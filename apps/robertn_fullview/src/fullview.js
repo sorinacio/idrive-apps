@@ -23,7 +23,8 @@
  * On the whole cluster only while: the setting is on (the app's own, kept
  * in its data folder; on until turned off); Maps on cluster has the map on
  * the cluster (cluster not 0 in waze-on-cluster's map settings, STATE_FILE);
- * cluster-render is connected with host_layers, host_mask and text, and has
+ * cluster-render is connected with host_layers, host_mask, host_layout and
+ * text, and has
  * not refused the host; waze-on-cluster shows the phone's map (its status,
  * WAZE_STATUS: state showing or starting, and not BMW's own route guiding);
  * a speed was read in the last STALE_MS; and the BMW font can be read. Else
@@ -35,14 +36,19 @@
  * has host_mask (one that cannot draw the mask refuses it), so the map is
  * never on the panel unmasked.
  *
- * While the setting is on, the app also holds a map size on patchd
- * (map_size_hold.js): BMW's 1088x480, with the safe area the part of the map
- * the driver sees whole (mask.js safeRect), so the phone keeps its cards
- * there. It is given back only when the setting goes off: a size change ends
- * the phone's session.
+ * The map is drawn for that rect: the app declares a map layout of its own
+ * (package/cluster-map-layouts.json, LAYOUT: 1632x540, its safe area the part
+ * the driver sees whole and clear of the readouts, mask.js safeRect), and the
+ * host names it (waze-on-cluster README.md "Map layouts", from 0.18.0), so the
+ * phone draws its map at that size, not BMW's 1088x480 scaled up. The host
+ * gives Maps on cluster's turn card a place at the top of the map and at its
+ * bottom (cluster-render PROTOCOL.md "The host's turn card"). Turning the
+ * setting off or on changes nothing of the phone's session: the layout stays
+ * declared while the app is installed, and the map goes back to BMW's window
+ * (woc/map) once the host ends.
  *
  * Ported from the fork's Maps on cluster (feat/map-whole-cluster, 8255bb1),
- * with the same masked host (cluster-render 0.9.70 of the fork).
+ * with the same masked host (cluster-render 0.11.90 of the fork).
  *
  * Node 8.
  */
@@ -53,17 +59,22 @@ const EventEmitter = require('events');
 const i18n = require('./i18n.js');
 const { t } = i18n;
 const mask = require('./mask.js');
-const { MapSizeHold } = require('./map_size_hold.js');
 const { DATA_DIR, writeKept } = require('./data_dir.js');
 
 const APP = 'robertn_fullview';
-/* The map's part on the panel: the 1088x480 map's rows 50 to 410, at 1.5
- * times, over the panel's middle (the rect Cockpit+ fitted to the KOMBI4's
- * dials), faded out by cluster-render along the dials, the top and the
- * bottom strip (mask_mode 1, the curve mask.js maskAlpha() follows). */
-const MAP = { w: 1088, h: 480 };
-const HOST = { target: 'map', x: 144, y: 76, w: 1632, h: 540, src_x: 0, src_y: 50, src_w: 1088, src_h: 360,
-    mask_mode: 1, mask_feather: mask.FEATHER };
+/* The app's map layout (package/cluster-map-layouts.json): the map made at
+ * the size of its place on the panel. */
+const LAYOUT = { name: 'whole', w: 1632, h: 540 };
+/* Where the host gives Maps on cluster's turn card a place, in panel pixels:
+ * centred, its top edge at card_top, its bottom edge at card_bottom, at most
+ * card_w wide, inside the part of the map the mask leaves whole. */
+const CARD = { card_x: 960, card_top: 140, card_w: 520, card_bottom: 556 };
+/* The map's place on the panel: the panel's middle (the rect Cockpit+ fitted
+ * to the KOMBI4's dials), the map drawn there at LAYOUT's size, faded out by
+ * cluster-render along the dials, the top and the bottom strip (mask_mode 1,
+ * the curve mask.js maskAlpha() follows). */
+const HOST = Object.assign({ target: 'map', x: 144, y: 76, w: LAYOUT.w, h: LAYOUT.h, layout: `${APP}/${LAYOUT.name}`,
+    mask_mode: 1, mask_feather: mask.FEATHER }, CARD);
 /* The speed over the left dial's middle, where the stock one is, and its unit
  * under it: panel pixels. */
 const SPEED = { x: 300, y: 300, w: 300, h: 108 };
@@ -119,7 +130,7 @@ const WHY = {
     off: 'off',
     cluster: 'the map is off on the cluster in Maps on cluster',
     render: 'cluster-render not connected',
-    old: 'this cluster-render cannot host the map with a mask and text',
+    old: 'this cluster-render cannot host the map in a layout with a mask and text',
     mask: 'cluster-render refused the map\'s masked host',
     route: 'BMW\'s own route guides',
     map: 'the phone\'s map is not shown',
@@ -243,20 +254,18 @@ function speedGlyphs(font, ttf, px, chars, missing, odd) {
     return { line, glyphs: gs.map(at), shadow: gs.map((g) => Object.assign(at(dilate(g, SHADOW.r)), { char: g.char })) };
 }
 
-let safeMemo;
-/* The map-size request: BMW's map size, its safe area the part of the map
- * the driver sees whole and clear of this app's readouts. */
-function mapSizeRequest() {
-    if (safeMemo === undefined) safeMemo = mask.safeRect(HOST, KEEP_OUT, MAP.w, MAP.h);
-    const r = { w: MAP.w, h: MAP.h, owner: APP };
-    if (safeMemo) r.safe = safeMemo.text;
-    return r;
+/* The layout's safe area, in its own pixels: the part of the map the driver
+ * sees whole and clear of this app's readouts (package/
+ * cluster-map-layouts.json has it; tools/test_mask.js checks they agree). */
+function layoutSafe() {
+    return mask.safeRect(Object.assign({}, HOST, { src_x: 0, src_y: 0, src_w: LAYOUT.w, src_h: LAYOUT.h }), KEEP_OUT,
+        LAYOUT.w, LAYOUT.h);
 }
 
 class FullView extends EventEmitter {
     /* opts: log; someipBuilders (oap-sdk's, for Vehicle2); widget (a
      * BcWidget); and for tests: ClusterRender, text ({ Font, Text }), ttf
-     * (ttf_glyphs.js), mapSize (a MapSizeHold's shape), settingFile,
+     * (ttf_glyphs.js), settingFile,
      * stateFile, statusFile, fontPaths, readFile, writeFile, now,
      * setInterval/clearInterval. */
     constructor(opts) {
@@ -274,8 +283,6 @@ class FullView extends EventEmitter {
         this.now = opts.now || Date.now;
         this.setInterval = opts.setInterval || setInterval;
         this.clearInterval = opts.clearInterval || clearInterval;
-        this.mapSize = opts.mapSize || new MapSizeHold({ log: this.log, request: mapSizeRequest() });
-        this.mapSize.on('change', () => this.emit('change'));
         this.on_ = true;          /* the setting */
         try {
             const v = JSON.parse(this.readFile(this.settingFile));
@@ -315,7 +322,6 @@ class FullView extends EventEmitter {
     }
 
     start() {
-        this._holdMapSize();
         this._readFiles();
         /* they keep no process alive (the app's own work does) */
         const every = (fn, ms) => { const tm = this.setInterval(fn, ms); if (tm && tm.unref) tm.unref(); this.timers.push(tm); };
@@ -327,7 +333,6 @@ class FullView extends EventEmitter {
         this.timers.forEach((tm) => this.clearInterval(tm));
         this.timers = [];
         this._disconnect();
-        this.mapSize.close();
     }
 
     /* The setting: true or false. */
@@ -348,21 +353,13 @@ class FullView extends EventEmitter {
             if (!this.writeFailed) this.log.warn(`full view: the setting not kept: ${e.message}`);
             this.writeFailed = true;
         }
-        this._holdMapSize();
         this.emit('change');
         this._wantNow();
     }
 
     status() {
         return { on: this.on_, want: this.want, shown: this.shown, hosted: this.hosted, why: this.why, code: this.code,
-            kmh: this.kmh, hosting: this.hosting, fontError: this.fontError, mapSize: this.mapSize.status() };
-    }
-
-    /* The map size held while the setting is on, and only given back when
-     * it goes off. */
-    _holdMapSize() {
-        if (this.on_) this.mapSize.hold();
-        else this.mapSize.release();
+            kmh: this.kmh, hosting: this.hosting, fontError: this.fontError };
     }
 
     /* Maps on cluster's map settings and waze-on-cluster's status. */
@@ -677,7 +674,7 @@ class FullView extends EventEmitter {
     }
 
     /* Shown when wanted, connected to a service that draws it (a masked
-     * host and text), with the phone's map, a fresh speed and the BMW font;
+     * host in a layout, and text), with the phone's map, a fresh speed and the BMW font;
      * the map hosted while shown. Else the host ended and the layers
      * hidden. */
     _update() {
@@ -687,7 +684,7 @@ class FullView extends EventEmitter {
         if (!this.on_) code = 'off';
         else if (!this.clusterOn) code = 'cluster';
         else if (!cr || !cr.ready) code = 'render';
-        else if (!cr.hostLayers || !cr.hostMask || !cr.texts) code = 'old';
+        else if (!cr.hostLayers || !cr.hostMask || !cr.hostLayout || !cr.texts) code = 'old';
         else if (this.hostRefused) code = 'mask';
         else if (this.waze && this.waze.bmw_route) code = 'route';
         else if (!this._mapOk(now)) code = 'map';
@@ -732,6 +729,6 @@ class FullView extends EventEmitter {
     }
 }
 
-module.exports = { FullView, APP, HOST, MAP, SPEED, UNIT, WIDGET, KEEP_OUT, WHY, FONT_COPIES, FONT_RETRY_MS, STALE_MS,
+module.exports = { FullView, APP, HOST, LAYOUT, CARD, SPEED, UNIT, WIDGET, KEEP_OUT, WHY, FONT_COPIES, FONT_RETRY_MS, STALE_MS,
     MAP_LOST_MS, MAP_BACK_MS, SETTING_FILE, STATE_FILE, WAZE_STATUS, shownKmh, speedOf, mapShown, readSettings,
-    speedGlyphs, oddGlyph, dilate, statusText, mapSizeRequest };
+    speedGlyphs, oddGlyph, dilate, statusText, layoutSafe };

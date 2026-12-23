@@ -101,7 +101,7 @@ function floorEven(v) {
     return Math.floor(v / 2 + 1e-9) * 2;
 }
 
-/* The map's safe area (patchd's map-size "safe", WxH+X+Y in map pixels):
+/* The map's safe area (a map layout's "safe", in the map's pixels):
  * the largest rectangle, centred on the panel's middle, of panel pixels
  * that show the map whole: inside host's rect, with mask alpha 1, and
  * clear of keepOut (panel rects this app draws over the map: the speed,
@@ -109,7 +109,7 @@ function floorEven(v) {
  * src rect, rounded inward to even numbers. host: { x, y, w, h, src_x,
  * src_y, src_w, src_h } (fullview.js HOST); mapW, mapH: the map's size.
  * { w, h, x, y, text }, or null when no such rectangle is big enough for
- * patchd (8x16). */
+ * a layout (8x16). */
 function safeRect(host, keepOut, mapW, mapH) {
     const rows = [];
     for (let y = host.y; y < host.y + host.h; y++) {

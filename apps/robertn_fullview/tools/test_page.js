@@ -3,19 +3,18 @@
 /**
  * Runs the app's entry module (mgu-app.json's first, src/robertn_fullview.js)
  * against a fake SDK and HMI built from the shipped uiDescription.json, a
- * fake patchd on a real socket, cluster-render absent, and its files in a
+ * fake patchd on a real socket (which the app must leave alone), cluster-render absent, and its files in a
  * temporary folder: the app as the head unit starts it, page and all.
  *
  *   node tools/test_page.js
  *
  * Covers: the page (the box and the line, as application.xml and
  * uiDescription.json have them); started, the setting on by default: the
- * box ticked, the line waiting for Cluster renderer, the map size asked of
- * patchd (BMW's 1088x480 and the safe area, as the app); the box pressed:
- * off, kept (the data folder made, it was not there), the line Off, the
- * map size given back; the BC button held
- * (the turn-signal stalk's Light fields): on again, kept, asked again, with
- * the page closed too; the BC button clicked: the setting unchanged; the
+ * box ticked, the line waiting for Cluster renderer; the box pressed: off,
+ * kept (the data folder made, it was not there), the line Off; the BC button
+ * held (the turn-signal stalk's Light fields): on again, kept, with the page
+ * closed too; patchd never asked anything (the map layout is a file of the
+ * package); the BC button clicked: the setting unchanged; the
  * display language: the page in German, English again.
  */
 const assert = require('assert');
@@ -34,7 +33,8 @@ const XML = fs.readFileSync(path.join(UI_DIR, 'application.xml'), 'utf8');
 const APP_JSON = JSON.parse(fs.readFileSync(path.join(PKG, 'rhmiData', 'application.json'), 'utf8'));
 const fv = require(path.join(HERE, 'src', 'fullview.js'));
 const bc = require(path.join(HERE, 'src', 'bc_widget.js'));
-const { PATCH_PATH } = require(path.join(HERE, 'src', 'map_size_hold.js'));
+/* Maps on cluster's patch daemon: the app no longer talks to it */
+const PATCH_PATH = '/dev/shm/waze-on-cluster/patch.sock';
 
 let checks = 0;
 const ok = (cond, msg) => { checks++; assert(cond, msg); };
@@ -70,7 +70,7 @@ fs.renameSync = (a, b) => realRename.call(fs, at(a), at(b));
 const realConnect = net.connect;
 net.connect = (p, ...rest) => realConnect.call(net, p === PATCH_PATH ? PATCH_SOCK : p === '/dev/shm/cluster-render/render.sock' ? RENDER_SOCK : p, ...rest);
 
-/* ---- a fake patchd: the map-size lines it gets, by connection ---- */
+/* ---- a fake patchd: what it gets, by connection (nothing, from this app) ---- */
 const patchd = { lines: [], open: 0, conns: [] };
 const patchServer = net.createServer((sock) => {
     patchd.open++;
@@ -84,8 +84,6 @@ const patchServer = net.createServer((sock) => {
             const msg = JSON.parse(buf.slice(0, nl));
             buf = buf.slice(nl + 1);
             patchd.lines.push(msg);
-            sock.write(JSON.stringify({ ev: 'map-size-reply', ok: true, in_effect: msg.w !== null,
-                map_size: { size: '1088x480', owner: msg.w !== null ? msg.owner : null } }) + '\n');
         }
     });
     sock.on('error', () => {});
@@ -194,7 +192,6 @@ function until(what, check, ms) {
 const stalk = (bits) => ({ operationColumnStalks: bits, statusPushButtonMainBeamAssistant: 'KEINE_BETAETIGUNG' });
 const box = byName.fvOn, line = byName.fvStatus;
 const kept = () => JSON.parse(fs.readFileSync(FILES[fv.SETTING_FILE], 'utf8'));
-const asks = () => patchd.lines.filter((m) => m.cmd === 'map-size');
 
 async function main() {
     /* ---- the page as shipped ---- */
@@ -217,10 +214,6 @@ async function main() {
     await until('the page drawn', () => box.text !== null && line.text);
     eq([box.text, box.selected], ['Map on the whole cluster', true], 'the box: ticked (on once installed)');
     eq(line.text, 'Waiting for Cluster renderer', 'the line: cluster-render not there');
-    await until('the map size asked for', () => asks().length === 1);
-    eq(asks()[0], { cmd: 'map-size', w: 1088, h: 480, safe: '476x278+306+94', owner: 'robertn_fullview' },
-        'the map size asked of patchd: BMW\'s size, the safe area the driver sees whole');
-    eq(patchd.open, 1, 'and held on an open connection');
     ok(['de.bmw.infotainment.vehicle.Vehicle2 1', 'de.bmw.body.Light 1', 'de.bmw.infotainment.KombiIF 1',
         'de.bmw.infotainment.drivingexcitement.Efficiencytainment2 1', 'de.bmw.infotainment.hmi.hmicontext.HMIContext HMI_CID']
         .every((p) => built.indexOf(p) >= 0), `the speed, the stalk, the on-board computer and the language asked for (${built.join(', ')})`);
@@ -229,8 +222,6 @@ async function main() {
     box.press();
     await until('off', () => line.text === 'Off');
     eq([box.selected, kept()], [false, { on: false }], 'pressed: unticked, kept off');
-    await until('given back', () => patchd.open === 0);
-    eq(asks().slice(-1)[0], { cmd: 'map-size', w: null }, 'the map size given back');
 
     /* ---- the BC button: held turns it on, clicked does nothing ---- */
     await until('the stalk subscribed', () => !!subs.IndicatorSteeringColumn);
@@ -246,14 +237,14 @@ async function main() {
     await until('held', () => kept().on === true, bc.LONG_MS + 1500);
     subs.IndicatorSteeringColumn(stalk(0));
     eq([box.selected, line.text], [true, 'Waiting for Cluster renderer'], 'held, the page closed: on again, the box ticked');
-    await until('asked again', () => asks().length === 3 && patchd.open === 1);
-    eq(asks()[2].w, 1088, 'the map size asked for again');
 
     /* ---- the display language ---- */
     subs.currentDisplayLanguage('DEUTSCH');
     eq([box.text, line.text], ['Karte über das ganze Kombi', 'Warten auf Cluster renderer'], 'German');
     subs.currentDisplayLanguage('ENGLISCH__UK');
     eq(box.text, 'Map on the whole cluster', 'English again');
+    await sleep(100);
+    eq([patchd.lines, patchd.conns.length], [[], 0], 'patchd never asked anything: no map size, no connection');
     ok(!logs.some((l) => /^error/.test(l)), `no errors logged:\n${logs.filter((l) => /^error/.test(l)).join('\n')}`);
 
     console.log(`test_page: ${checks} checks passed`);

@@ -3,7 +3,7 @@
 /**
  * Checks src/mask.js: the curve along the KOMBI4 dials that cluster-render
  * fades the hosted map out by (the host's mask_mode 1), in JavaScript, and
- * the safe area the app asks patchd for.
+ * the safe area of the app's map layout.
  *
  *   node tools/test_mask.js
  *
@@ -12,9 +12,11 @@
  * GLSL in native/cluster-render/src/video_layer.cpp, run as JavaScript) all
  * over the host's rect at the host's feather; the curve (whole between the
  * dials, 0 at the dials' rings, the corners and outside the host's rect,
- * falling outward on every row); the safe area (inside the shown part of
- * the map and its whole part, clear of the readouts, even, inside patchd's
- * limits; the fixed request for HOST and KEEP_OUT).
+ * falling outward on every row); the safe area (inside the layout and the
+ * part of the map the mask leaves whole, clear of the readouts, even); the
+ * layout file package/cluster-map-layouts.json: the layout HOST names, at
+ * its size, with that safe area, taken by Maps on cluster's own check
+ * (native/waze-on-cluster/patch/layouts.js parseFile).
  */
 const assert = require('assert');
 const fs = require('fs');
@@ -82,12 +84,12 @@ ok(mask.wholeHalfWidth(130) < mask.wholeHalfWidth(250) && mask.wholeHalfWidth(57
     'narrower towards the top and the bottom, as the dials curve');
 
 /* ---- the safe area ---- */
-const H = fv.HOST;
-const s = mask.safeRect(H, fv.KEEP_OUT, 1088, 480);
+const H = fv.HOST, L = fv.LAYOUT;
+const s = fv.layoutSafe();
 ok(s && s.w % 2 === 0 && s.h % 2 === 0 && s.x % 2 === 0 && s.y % 2 === 0, `even numbers: ${s && s.text}`);
-ok(s.w >= 8 && s.h >= 16 && s.x + s.w <= 1088 && s.y + s.h <= 480, 'inside patchd\'s limits (8x16 at least, in the 1088x480 map)');
-ok(s.y >= H.src_y && s.y + s.h <= H.src_y + H.src_h && s.x >= H.src_x && s.x + s.w <= H.src_x + H.src_w, 'inside the part of the map shown');
-const toPanel = (mx, my) => [H.x + (mx - H.src_x) * H.w / H.src_w, H.y + (my - H.src_y) * H.h / H.src_h];
+ok(s.w >= 8 && s.h >= 16 && s.x + s.w <= L.w && s.y + s.h <= L.h, `inside the layout (8x16 at least, in the ${L.w}x${L.h} map)`);
+/* the layout is drawn one to one in the host's rect */
+const toPanel = (mx, my) => [H.x + mx, H.y + my];
 const [l, top] = toPanel(s.x, s.y), [r, bottom] = toPanel(s.x + s.w, s.y + s.h);
 /* every panel pixel it covers (its centre inside) */
 let notWhole = 0;
@@ -97,17 +99,22 @@ for (let py = Math.floor(top); py < bottom; py++)
 eq(notWhole, 0, 'the map whole all over it');
 ok(fv.KEEP_OUT.every((k) => r <= k.x || l >= k.x + k.w || bottom <= k.y || top >= k.y + k.h), 'clear of the speed, its unit and the pages');
 ok(Math.abs((l + r) / 2 - 960) <= 2, 'centred between the dials');
-eq(s.text, '476x278+306+94', 'the request: 476x278 at 306,94 of the 1088x480 map');
-eq(fv.mapSizeRequest(), { w: 1088, h: 480, owner: 'robertn_fullview', safe: '476x278+306+94' }, 'what the app asks patchd for');
+eq(s.text, '716x416+458+66', 'the safe area: 716x416 at 458,66 of the 1632x540 map');
 /* without the readouts: wider, still whole */
-const wide = mask.safeRect(H, [], 1088, 480);
+const wide = mask.safeRect(Object.assign({}, H, { src_x: 0, src_y: 0, src_w: L.w, src_h: L.h }), [], L.w, L.h);
 ok(wide.w > s.w, `without the readouts it is wider (${wide.text})`);
 eq(mask.safeRect({ x: 0, y: 0, w: 64, h: 32, src_x: 0, src_y: 0, src_w: 64, src_h: 32 }, [], 64, 32), null,
-    'a host where nothing is whole: none (the request goes without a safe area)');
-/* the limits patchd's map_size.js parseRequest checks */
-const ms = require(path.join(__dirname, '..', '..', '..', 'native', 'waze-on-cluster', 'patch', 'map_size.js'));
-const req = ms.parseRequest(Object.assign({ cmd: 'map-size' }, fv.mapSizeRequest()));
-ok(!req.err && req.w === 1088 && req.h === 480 && req.safe && req.safe.w === s.w && req.owner === 'robertn_fullview',
-    `patchd takes the request: ${JSON.stringify(req)}`);
+    'a host where nothing is whole: none');
+/* the layout file, as Maps on cluster's patchd reads it */
+const layouts = require(path.join(__dirname, '..', '..', '..', 'native', 'waze-on-cluster', 'patch', 'layouts.js'));
+const text = fs.readFileSync(path.join(__dirname, '..', 'package', layouts.FILE_NAME), 'utf8');
+const parsed = layouts.parseFile(fv.APP, text);
+eq(parsed.refusals, [], `patchd takes ${layouts.FILE_NAME}`);
+eq(parsed.layouts.map((l) => ({ name: l.name, w: l.w, h: l.h, safe: l.safe })),
+    [{ name: L.name, w: L.w, h: L.h, safe: { w: s.w, h: s.h, x: s.x, y: s.y } }],
+    'one layout: the one the host names, at its size, with the safe area computed here');
+eq(H.layout, `${fv.APP}/${L.name}`, 'the host names it as <app id>/<name>');
+const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package', 'package.json'), 'utf8'));
+ok(pkg.name === fv.APP && pkg.files.indexOf(layouts.FILE_NAME) >= 0, 'beside the package.json named after the app, and in its files');
 
 console.log(`test_mask: ${checks} checks passed`);
