@@ -14,16 +14,16 @@ const float kPi = 3.14159265f;
 
 struct Canvas {
     std::vector<uint8_t> *px;
-    unsigned h;   /* rows: kTurnCardH, or kTurnCardCompactH */
+    unsigned h, w;   /* kTurnCardH or kTurnCardCompactH rows, render_turn_card's width */
 
     /* colour over what is there, at coverage a (0-1). */
     void blend(int x, int y, uint8_t r, uint8_t g, uint8_t b, float a)
     {
-        if (x < 0 || y < 0 || x >= (int)kTurnCardW || y >= (int)h || a <= 0)
+        if (x < 0 || y < 0 || x >= (int)w || y >= (int)h || a <= 0)
             return;
         if (a > 1)
             a = 1;
-        uint8_t *p = &(*px)[((size_t)y * kTurnCardW + x) * 4];
+        uint8_t *p = &(*px)[((size_t)y * w + x) * 4];
         const float da = p[3] / 255.0f, oa = a + da * (1 - a);
         const uint8_t c[3] = {r, g, b};
         for (int i = 0; i < 3; i++)
@@ -377,19 +377,20 @@ bool maneuver_kind(const std::string &name, Maneuver::Kind *out)
     return false;
 }
 
-void render_turn_card(const Maneuver &m, std::vector<uint8_t> *rgba, bool compact)
+unsigned render_turn_card(const Maneuver &m, std::vector<uint8_t> *rgba, bool compact, unsigned size_pct)
 {
+    const unsigned w = size_pct <= 125 ? kTurnCardW : kTurnCardMaxW * 100 / size_pct;
     const unsigned h = compact ? kTurnCardCompactH : kTurnCardH;
-    rgba->assign((size_t)kTurnCardW * h * 4, 0);
+    rgba->assign((size_t)w * h * 4, 0);
     if (m.kind == Maneuver::None)
-        return;
-    Canvas c{rgba, h};
+        return w;
+    Canvas c{rgba, h, w};
     /* the plate: dark, a little see-through, its corners rounded */
     const float rad = compact ? 10 : 12;
     for (int y = 0; y < (int)h; y++)
-        for (int x = 0; x < (int)kTurnCardW; x++) {
+        for (int x = 0; x < (int)w; x++) {
             const float fx = x + 0.5f, fy = y + 0.5f;
-            const float cx = fx < rad ? rad : fx > kTurnCardW - rad ? kTurnCardW - rad : fx;
+            const float cx = fx < rad ? rad : fx > w - rad ? w - rad : fx;
             const float cy = fy < rad ? rad : fy > h - rad ? h - rad : fy;
             const float d = std::sqrt((fx - cx) * (fx - cx) + (fy - cy) * (fy - cy));
             c.blend(x, y, 16, 20, 28, edge(rad - d) * 0.88f);
@@ -399,9 +400,20 @@ void render_turn_card(const Maneuver &m, std::vector<uint8_t> *rgba, bool compac
      * the time in the distance's bold, the time left in grey (on the
      * second line; on the compact card after the time, where it fits). The
      * text left of the divider ends before it. No arrival time: no segment. */
-    const int text_end = (int)kTurnCardW - 12, gap = 10;
+    const int text_end = (int)w - 12, gap = 10;
     int arrival_w = 0, left_w = 0;
-    const std::vector<CardRun> arrival = card_line(df, m.arrival, 100, &arrival_w);
+    const size_t space = m.arrival.find(' ');
+    std::vector<CardRun> arrival = card_line(df, m.arrival.substr(0, space), 100, &arrival_w);
+    /* AM/PM in the road font leaves room for the road and time left. */
+    if (space != std::string::npos) {
+        int suffix_w = 0;
+        arrival_w += 4;
+        for (CardRun run : card_line(rf, m.arrival.substr(space + 1), 40, &suffix_w)) {
+            run.x16 += arrival_w * 16;
+            arrival.push_back(run);
+        }
+        arrival_w += suffix_w;
+    }
     std::vector<CardRun> left = arrival.empty() ? std::vector<CardRun>() : card_line(rf, m.remaining, 100, &left_w);
     auto divider = [&](int x, int y0, int y1) {
         for (int y = y0; y < y1; y++)
@@ -436,7 +448,7 @@ void render_turn_card(const Maneuver &m, std::vector<uint8_t> *rgba, bool compac
             if (!left.empty())
                 draw_line(&c, left, text_end - left_w, base, 176, 182, 190);
         }
-        return;
+        return w;
     }
     draw_icon(&c, m, 6, 4, 48);
     /* the text right of the arrow: the distance in bold on top, the road
@@ -456,6 +468,7 @@ void render_turn_card(const Maneuver &m, std::vector<uint8_t> *rgba, bool compac
         if (!left.empty())
             draw_line(&c, left, text_end - left_w, 48, 176, 182, 190);
     }
+    return w;
 }
 
 }  // namespace woc

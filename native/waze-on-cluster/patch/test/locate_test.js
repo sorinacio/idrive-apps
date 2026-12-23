@@ -34,7 +34,6 @@ require('./head_unit_env.js');   /* a HIGH head unit for every patcher and patch
 var fs = require('fs');
 var path = require('path');
 var tmp = require('./tmp.js');
-var cp = require('child_process');
 var locator = require('../carplay_locate.js');
 var synthetic = require('./synthetic_carplay.js');
 var earlier = require('./earlier_patcher.js');
@@ -48,10 +47,23 @@ function ok(name, cond, detail) {
 }
 /* `apply`: an earlier release's patch of the file (this version has none). */
 function run(args) {
-    var r = cp.spawnSync(process.execPath, [earlier.scriptFor(args, SCRIPT)].concat(args), { encoding: 'utf8' });
-    return { code: r.status, out: (r.stdout || '') + (r.stderr || '') };
+    return require('./fast_cli.js').invoke([earlier.scriptFor(args, SCRIPT)].concat(args));
 }
 function json(x) { return JSON.stringify(x); }
+
+(function fixtureHashes() {
+    var create = require('./reuse_scan.js').createHash;
+    var original = Buffer.alloc(1024 * 1024, 17), b = Buffer.from(original);
+    function digest(buf) { return require('crypto').createHash('sha256').update(buf).digest('hex'); }
+    var prefix = create('sha256').update(b);
+    var extended = create('sha256').update(original).update('tail');
+    b[b.length - 1] ^= 1;
+    ok('firmware snapshots keep separate hash state for changed bytes and appended data',
+        create('sha256').update(b).digest('hex') === digest(b) &&
+        extended.digest('hex') === digest(Buffer.concat([original, Buffer.from('tail')])) &&
+        prefix.digest('hex') === digest(original) &&
+        create('sha256').update(original).digest('hex') === digest(original));
+})();
 
 /* The sites the locator reports, in the fixture's terms. */
 function sites(loc) {
@@ -225,6 +237,26 @@ var SHIFTED = { pad: 0x123, codeVa: 0x7a000, dataVa: 0x1234000, dataAt: 0x2800, 
         b.set([0xb8, 0, 0, 0, 0], 0x1083);           /* a mov across the end of the reach */
     });
     ok('branchesInto, functions after the first decoded: no branch read from a mov\'s immediate', json(im.branchesInto(0x1001, 0x1006, true, [0x1000, 0x1007])) === '[]', json(im.branchesInto(0x1001, 0x1006, true, [0x1000, 0x1007])));
+    /* rel32 call, jcc and jmp from afar, in that order, and a jcc whose
+     * displacement would end past the code */
+    im = image([], function (b) {
+        b.set([0xe8, 0xfb, 0x0e, 0, 0], 0x100);
+        b.set([0x0f, 0x85, 0xfa, 0x0d, 0, 0], 0x200);
+        b.set([0xe9, 0xfb, 0x0c, 0, 0], 0x300);
+        b.set([0x0f, 0x84], SIZE - 5);
+    });
+    var into = [{ at: 0x100, to: 0x1000 }, { at: 0x200, to: 0x1000 }, { at: 0x300, to: 0x1000 }];
+    ok('branchesInto, rel32 call, jcc and jmp: in offset order, the call only when asked, on one image asked again',
+        json([im.branchesInto(0x1000, 0x1006, true), im.branchesInto(0x1000, 0x1006, false), im.branchesInto(0x1000, 0x1006, true)]) === json([into, into.slice(1), into]),
+        json([im.branchesInto(0x1000, 0x1006, true), im.branchesInto(0x1000, 0x1006, false)]));
+})();
+/* scan over a range of 256 bytes or more, a pattern starting with 48: the
+ * matches at the range's two ends found, none outside it */
+(function () {
+    var b = Buffer.alloc(0x400, 0x48), pat = [0x48, 0x8d, 0x35, null, 0xe8];
+    [0xff, 0x200, 0x2fb].forEach(function (o) { b.set([0x48, 0x8d, 0x35, 0x77, 0xe8], o); });
+    var got = [locator.elf.scan(b, 0x100, 0x300, pat), locator.elf.scan(b, 0x100, 0x2ff, pat)];
+    ok('scan, a pattern starting with 48: the matches at both ends of the range', json(got) === json([[0x200, 0x2fb], [0x200]]), json(got));
 })();
 (function () {
     var s = synthetic.build({}), b = Buffer.from(s.buf);
@@ -531,12 +563,6 @@ try {
     ok('plan: its overlay reads the ShowUI URL PATCHED, the map alone, and the default safe area 8x368 at 534,72', /^overlay:\s+ok$/m.test(r.out) &&
         /^showui:\s+PATCHED \(ShowUI asks the phone for maps:\/car\/instrumentcluster\/map, the map alone\)$/m.test(r.out) &&
         /^res:\s+PATCHED \(IC_HIGH advertises 1088x480 at 138x61mm, safe 8x368 at 534,72\)$/m.test(r.out), r.out);
-    /* A build without what the map size hook relies on (the synthetic one
-     * has no stack check, reconfigureIfPossible or Application) is planned
-     * as before: no cp-size line, whatever library it is given. */
-    var cpl = require('../cinemo_cp_locate.js').carplay(orig, locator.locate(orig).res);
-    ok('the map size hook: nothing it relies on in the synthetic build, refused with why', !cpl.ok && /stack check|reconfigureIfPossible/.test(cpl.reason), JSON.stringify(cpl));
-    ok('plan: no cp-size line, the overlay says none', !/^cp-size /m.test(planned) && /^cp-size:\s+NONE$/m.test(r.out), planned);
     /* The default safe area by advertised size and what the phone is asked
      * for, as patchd compares the status with it. */
     var dsk = require('../safe_area.js').defaultSafeKey;
@@ -784,7 +810,7 @@ try {
     });
 
 } finally {
-    cp.execFileSync('rm', ['-rf', dir]);
+    fs.rmSync(dir, { recursive: true, force: true });
 }
 
 /* carplay 22.28.3's stock bytes of the map URL sites, for a revert without
@@ -847,8 +873,8 @@ var NO_SHOWUI = 'ShowUI URL: ShowUI log text not found';
 var OTHER_BUILDS = {
     '5de62156575d737391ea42254e778a97dbbb51f8': { version: '22.28.3', ok: true, variant: true, showui: 'found', fps: 'stock at 207a24' },
     'f14b9b0225dbcd61b9b78486a5b70e60fc642e28': { version: '21.44.4', ok: true, variant: true, showui: 'found', fps: 'stock at 206f14' },
-    'b5e23a5ae24bc38ff295a5c7c56b20bf932c13d5': { version: '23.12.3', ok: false, variant: true,
-        showui: 'ShowUI URL: not applicable (the build adds carplay.conf\'s SHOW_UI_OPTIONS to it)', fps: NO_BUILDER },
+    'b5e23a5ae24bc38ff295a5c7c56b20bf932c13d5': { version: '23.12.3', ok: true, variant: true,
+        showui: 'ShowUI URL: managed by the cluster', fps: 'max FPS: managed by the cluster' },
     '6ede66be225fab78c43b552b28ddea95dd4f7214': { version: '1.0.0', ok: false, variant: false, showui: NO_SHOWUI, fps: NO_BUILDER },
     'afd92958eb90a8bb29c02e2ee9706faec540781f': { version: null, ok: false, variant: false, showui: NO_SHOWUI, fps: NO_BUILDER },
     'db37da27490655932bfde4b9cb0de0ce623daa64': { version: null, ok: false, variant: false, showui: NO_SHOWUI, fps: NO_BUILDER },

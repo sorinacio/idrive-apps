@@ -234,8 +234,10 @@ void VideoLayer::release_slot()
 void VideoLayer::take_slot()
 {
     if (slot_) {
+        const StageTimes::Mark m = step_start();
         front_.resize(atlas_bytes_);
         crk::round_levels(front_.data(), shared_frame_, atlas_bytes_, p_.level_bits);
+        step_end(Step::Take, m);
         release_slot();
     }
 }
@@ -255,8 +257,10 @@ void VideoLayer::offer(const uint8_t *atlas, int64_t now_ms, std::shared_ptr<uin
         slot_ = std::move(slot);
         shared_frame_ = atlas;
     } else {
+        const StageTimes::Mark m = step_start();
         front_.resize(atlas_bytes_);
         crk::round_levels(front_.data(), atlas, atlas_bytes_, p_.level_bits);
+        step_end(Step::Take, m);
     }
     front_pending_ = true;
     front_ms_ = last_frame_ms_ = picture_ms_ = now_ms;
@@ -801,16 +805,27 @@ Stage VideoLayer::stage(int64_t now_ms)
         held_budget_++;
         return Stage::Idle;
     }
-    /* A forced write (compositor.h) hides nothing. With packed blocks it is
-     * the newest frame packed, the atlas hidden until a write the budget
-     * allows brings it back exact; without, every changed tile, the held
-     * ones with it. */
+    const StageTimes::Mark m = step_start();
+    const Stage s = stage_write(now_ms, paced);
+    step_end(Step::Stage, m);
+    return s;
+}
+
+/* A forced write (compositor.h) hides nothing. With packed blocks it is the
+ * newest frame packed, the atlas hidden until a write the budget allows
+ * brings it back exact; without, every changed tile, the held ones with
+ * it. */
+Stage VideoLayer::stage_write(int64_t now_ms, bool paced)
+{
     take_slot();
     forced_write_ = !paced;
     if (forced_write_) {
         /* Held tiles the newest frame no longer differs from past the
          * threshold are as the planner leaves quiet ones: no write. */
-        if (!held_differ()) {
+        const StageTimes::Mark m = step_start();
+        const bool differ = held_differ();
+        step_end(Step::Tiles, m);
+        if (!differ) {
             forced_write_ = false;
             return Stage::Idle;
         }
@@ -830,6 +845,8 @@ Stage VideoLayer::stage(int64_t now_ms)
  * *written false on a refusal. */
 size_t VideoLayer::write_packed(const std::vector<PixelRect> &rects, bool whole, bool fill, bool *written)
 {
+    const StageTimes::Mark pack_mark = step_start();
+    uint64_t helpers_ns = 0;
     const uint32_t bw = p_.w / 4, bh = p_.h / 4, cw = p_.w / 2;
     block_mask_.assign((size_t)bw * bh, fill ? 1 : 0);
     auto mark = [&](uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1) {   /* a picture rect */
@@ -905,7 +922,7 @@ size_t VideoLayer::write_packed(const std::vector<PixelRect> &rects, bool whole,
     /* Into packed_: all of it on the packing threads, else each row's
      * marked blocks from the first to the last, its rows converted once. */
     if (out.size() == 1 && out[0].w == bw && out[0].h == bh) {
-        crk::pack_blocks(src, p_.w, p_.h, packed_.data(), kPackThreads);
+        crk::pack_blocks(src, p_.w, p_.h, packed_.data(), kPackThreads, times_ ? &helpers_ns : nullptr);
     } else {
         for (uint32_t by = 0; by < bh; by++) {
             const uint8_t *row = block_mask_.data() + (size_t)by * bw;
@@ -918,6 +935,8 @@ size_t VideoLayer::write_packed(const std::vector<PixelRect> &rects, bool whole,
                 crk::pack_block_rect(src, p_.w, p_.h, x0, by, x1, by + 1, packed_.data() + ((size_t)by * bw + x0) * 8);
         }
     }
+    step_end(Step::Pack, pack_mark, helpers_ns);
+    const StageTimes::Mark write_mark = step_start();
     size_t bytes = 0;
     *written = true;
     for (const PixelRect &b : out) {
@@ -932,10 +951,11 @@ size_t VideoLayer::write_packed(const std::vector<PixelRect> &rects, bool whole,
         }
         if (!g_->write(block_buf_[block_bank_], 2 * b.x, b.y, 2 * b.w, b.h, px)) {
             *written = false;
-            return bytes;
+            break;
         }
         bytes += n;
     }
+    step_end(Step::Write, write_mark);
     return bytes;
 }
 
@@ -979,7 +999,9 @@ Stage VideoLayer::stage_exact(int64_t now_ms, bool fresh)
     const uint8_t *hidden = hiding_ ? hidden_.data() : nullptr;
     const size_t blk_bytes = crk::block_bytes(p_.w, p_.h);
     if (transient && fresh) {
+        const StageTimes::Mark tm = step_start();
         const UploadPlan m = motion_.plan(block_src_.data(), front_.data(), now_ms, nullptr, nullptr, false);
+        step_end(Step::Tiles, tm);
         if (m.rects.empty()) {
             (m.quiet_tiles ? quiet_ : same_)++;
             front_pending_ = false;
@@ -998,10 +1020,16 @@ Stage VideoLayer::stage_exact(int64_t now_ms, bool fresh)
     if (hidden)
         held_plan_.assign(planner_.tiles(), 0);
     UploadPlan p;
-    if (!refined_rows_)
+    if (!refined_rows_) {
+        const StageTimes::Mark m = step_start();
         p = planner_.plan(shown_.data(), front_.data(), now_ms, hidden, hidden ? held_plan_.data() : nullptr, false);
-    if (p_.map_updates && !p_.always_packed && !buffer_stale_ && !p.rects.empty())
+        step_end(Step::Tiles, m);
+    }
+    if (p_.map_updates && !p_.always_packed && !buffer_stale_ && !p.rects.empty()) {
+        const StageTimes::Mark m = step_start();
         trim_map(&p, shown_.data(), front_.data(), p_.w, p_.h);
+        step_end(Step::Trim, m);
+    }
     hidden_tiles_ += p.hidden_tiles;
     if (p.rects.empty() && opaque_ && !refine && !buffer_stale_) {
         planned_hidden(false);
@@ -1017,6 +1045,9 @@ Stage VideoLayer::stage_exact(int64_t now_ms, bool fresh)
      * scene) left unlike shown_. */
     const bool whole = p.whole || buffer_stale_ || refined_rows_ != 0;
     const size_t raw = whole ? front_.size() : p.bytes;
+    /* A repeat arriving as quiet tiles settle can count as a sent
+     * frame without showing a second picture. */
+    staged_.settle_only = p.settled_tiles && p.settled_tiles == p.dirty_tiles;
     if (fresh && !first_ && p_.pan_blocks && !p_.always_packed && raw > blk_bytes &&
         pack_now(pacer_, raw)) {
         planner_.reset();   /* the atlas is not written: no tile of it is left quiet */
@@ -1061,10 +1092,12 @@ Stage VideoLayer::stage_exact(int64_t now_ms, bool fresh)
         staged_.packed = true;
         staged_.raw = staged_.accepted = write_packed(staged_.rects, whole, buffer_stale_, &written);
     } else {
+        const StageTimes::Mark m = step_start();
         staged_.accepted = crk::write_rects(
             front_.data(), p_.w, 1, staged_.rects, &rect_scratch_,
             [this](const uint8_t *px, const PixelRect &r) { return g_->write(atlas_buf_, r.x, r.y, r.w, r.h, px); },
             &written);
+        step_end(Step::Write, m);
     }
     if (!written) {
         refused_++;
@@ -1095,7 +1128,10 @@ Stage VideoLayer::stage_blocks(int64_t, bool fresh)
         refused_++;
         return Stage::Failed;
     }
-    crk::pack_blocks(front_.data(), p_.w, p_.h, packed_.data(), kPackThreads);
+    const StageTimes::Mark pack_mark = step_start();
+    uint64_t helpers_ns = 0;
+    crk::pack_blocks(front_.data(), p_.w, p_.h, packed_.data(), kPackThreads, times_ ? &helpers_ns : nullptr);
+    step_end(Step::Pack, pack_mark, helpers_ns);
     staged_.kind = Kind::Blocks;
     staged_.fresh = fresh;
     staged_.offered_ms = front_ms_;
@@ -1105,15 +1141,21 @@ Stage VideoLayer::stage_blocks(int64_t, bool fresh)
     bool written;
     const int buf = block_buf_[staged_.next_bank];
     if (map_banks()) {
+        const StageTimes::Mark map_mark = step_start();
         const UploadPlan plan = map_.plan(packed_, staged_.next_bank, dictionary_);
+        step_end(Step::Map, map_mark);
         staged_.raw = plan.bytes;
+        const StageTimes::Mark m = step_start();
         staged_.accepted = crk::write_rects(
             map_.pixels(staged_.next_bank).data(), 544, 4, plan.rects, &rect_scratch_,
             [this, buf](const uint8_t *px, const PixelRect &r) { return g_->write(buf, r.x, r.y, r.w, r.h, px); },
             &written);
+        step_end(Step::Write, m);
     } else {
         staged_.raw = packed_.size();
+        const StageTimes::Mark m = step_start();
         written = g_->write(buf, 0, 0, crk::block_texels_w(p_.w), crk::block_texels_h(p_.h), packed_.data());
+        step_end(Step::Write, m);
         staged_.accepted = written ? packed_.size() : 0;
     }
     if (!written)
@@ -1191,6 +1233,8 @@ void VideoLayer::committed(bool ok, int64_t now_ms)
     }
     bytes_ += s.raw;
     pacer_.spend(s.raw);
+    if (times_)
+        times_->wrote(s.raw, s.fresh);
     if (s.kind == Kind::Refining) {
         crk::copy_rects(shown_.data(), front_.data(), p_.w, 1, s.rects);
         refined_rows_ += s.rects[0].h;

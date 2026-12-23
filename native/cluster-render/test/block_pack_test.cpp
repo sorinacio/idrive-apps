@@ -130,9 +130,11 @@ static void roundtrip(const std::vector<uint8_t> &a, int *worst, double *psnr)
 {
     std::vector<uint8_t> rgb((size_t)W * H * 3), packed(block_bytes(W, H)), split(block_bytes(W, H));
     atlas_to_rgb(a.data(), W, H, rgb.data());
-    pack_blocks(a.data(), W, H, packed.data(), 1);
-    pack_blocks(a.data(), W, H, split.data(), 3);
+    uint64_t alone_ns = 1, helpers_ns = 0;
+    pack_blocks(a.data(), W, H, packed.data(), 1, &alone_ns);
+    pack_blocks(a.data(), W, H, split.data(), 3, &helpers_ns);
     ok("three threads pack the same bytes as one", split == packed);
+    ok("the helpers' CPU time: 0 packing alone, some with two helpers", alone_ns == 0 && helpers_ns > 0);
     double se = 0;
     *worst = 0;
     for (uint32_t y = 0; y < H; y++)

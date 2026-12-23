@@ -48,9 +48,9 @@
  * other targets at once, and the whole refill while the other targets'
  * budget sits full. The two together never hold more than one burst. The
  * other targets never get less than the rest, and with no such layer they
- * go exactly as they would without it. Evidence from such a target is
- * logged, never counted towards the cap, and its bytes are not the link's
- * load for the governor, so it never moves the cap.
+ * go exactly as they would without it. The HUD's writes and failures do
+ * not score congestion. Its video can establish recent drawing for the
+ * loss of the whole display link (governor.h).
  *
  * Videos: each video layer keeps buffers on the display (video_layer.h),
  * whose memory nobody has measured, so the display holds at most
@@ -222,6 +222,17 @@ struct SceneLayers {
     int32_t order = 0, over = 0;
 };
 
+/* Where a host wants the hosted producer's turn card, in the host's target
+ * (PROTOCOL.md "The host's turn card"): centred on x and at most w wide, the
+ * upper edge of a card at the top at top, the lower edge of one at the
+ * bottom at bottom (0: no place there). w 0: no card. */
+struct HostCard {
+    int32_t x = 0, top = 0, bottom = 0;
+    uint32_t w = 0;
+    bool within(const Rect &r) const;
+    std::string text() const;   /* for the status; empty: no card */
+};
+
 /* A scene content showing another target's content (PROTOCOL.md "host"): at
  * rect in its own target, the part src of the hosted target; shown 0:
  * nowhere. edge: drawn on the videos other clients draw inside rect there
@@ -234,6 +245,11 @@ struct Host {
      * from layers", hide). */
     bool hide = false;
     VideoEdge edge;
+    /* The hosting app's name for the picture it wants in the rect, carried
+     * to every client in the host event and never interpreted here
+     * (PROTOCOL.md "host", layout); empty: none. */
+    std::string layout;
+    HostCard card;   /* carried in the host event too */
 };
 
 class Compositor : public Scenes {
@@ -456,7 +472,9 @@ public:
      * producer's videos (other clients' on into marked with hosted's name,
      * LayerParams::hosted) are stacked just under the anchor, or just over
      * it when it is exclusive, and over any seen layer an eligible host it
-     * won over drew over the rect, so neither hides them. */
+     * won over drew over the rect, so neither hides them. With a place for
+     * a turn card (Host::card), images marked so are stacked there too, just
+     * over those videos. */
     bool host_layers(uint64_t owner, int into, int hosted, const Host &h, std::string *err);
     void unhost_layers(uint64_t owner, int hosted);
     /* A host from layers' rect and part are at least this big: smaller,
@@ -541,6 +559,9 @@ public:
      * holds them. */
     uint32_t fps_cap(uint64_t owner, const FpsRequest **by = nullptr) const;
     Governor &governor() { return governor_; }
+    /* Where the video layers' uploads and the flushes spend their time
+     * (stage_times.h). */
+    StageTimes &stage_times() { return stage_times_; }
     /* The target's layers whose change waits to uncover a video's tiles
      * (defer_uncover). */
     uint32_t held_layers(int target) const { return targets_[target].held_n; }
@@ -654,7 +675,7 @@ private:
             int z = 0;
             uint32_t others_fps = 0;
             bool visible = false, exclusive = false, prewarm = false, preload = false;
-            bool contend = false, guide_hold = true, yield = true;
+            bool contend = false, guide_hold = true, yield = true, remember = false;
             bool ready = false, shown = false, refused = false;
             bool have = true, clean = true, aref = false;
         } arr_snap;
@@ -946,6 +967,7 @@ private:
     Governor governor_;
     crk::UploadPacer pacer_;
     crk::UploadPacer share_;
+    StageTimes stage_times_;
     int64_t slow_flush_us_ = 150000;
     int64_t file_tick_ms_ = 0;
     int fade_ms_ = 0;

@@ -4,9 +4,9 @@
 # libwocpatch.so against a test program (target.c): all or nothing, only the
 # plan's program, the result file, the redirects, Android Auto's receive
 # buffer (fstatfail.c fails fstat); its guidance hooks against
-# stand-ins of the Cinemo SDK and vsomeip (guide.c, someip.cpp); its map
-# size hooks against stand-ins of Cinemo's Android Auto and CarPlay
-# libraries and of carplay's main loop (aasize.c, cpsize.c). Run by `make test-preload` in the unit's
+# stand-ins of the Cinemo SDK and vsomeip (guide.c, someip.cpp); its cluster
+# view hooks against a stand-in of Cinemo's CarPlay library (cinemo_cp.c,
+# view.c). Run by `make test-preload` in the unit's
 # toolchain image: preload_test.sh <libwocpatch.so> <target> <work dir>
 set -eu
 LIB=$1 BIN=$2 W=$3
@@ -265,317 +265,541 @@ out=$("$BIN" sock)
 [ "$out" = "$stock
 $passed" ] && ok "the test program alone: every SO_RCVBUF set" || bad "no library: '$out'"
 
-# Android Auto's cluster geometry: the hook against the stand-in of Cinemo's
-# Android Auto library and its metapool (cinemo_aa.c), driven by aasize.c
-# as aapd and the library's session thread would; only in the plan's
-# program, only with its aa-size line.
-AAS=$D/aasize
-buildid() { readelf -n "$1" | sed -n 's/.*Build ID: *\([0-9a-f]*\).*/\1/p'; }
-aalib=$(buildid "$D/libcinemo-aa.so")
-mkdir -p "$W/aa"
-MS=$W/aa/map-size
-aaline() { echo "aa-size $MS ${1:-$aalib} 5 15 88 310 3d0 1 4 ${2:-1}"; }
-aplan() {   # aplan <file> [line...]: a plan for aasize, its ELF header unchanged
-    f=$1; shift
-    { echo "wocplan 1"; echo "build-id $(buildid "$AAS")"; echo "edit header 0 7f454c46 7f454c46"
-      for l in "$@"; do echo "$l"; done; echo "end 1"; } > "$f"
-}
-SES=$W/aa/session
-arun() {   # arun <plan> <step>...: aasize's output; its stderr in $W/err, the session file $SES (made empty, as arming does)
-    p=$1; shift
-    : > "$W/result"; : > "$SES"
-    WOC_PATCH_PLAN=$p WOC_PATCH_RESULT=$W/result WOC_AA_SESSION=$SES LD_PRELOAD=$LIB "$AAS" "$MS" "$@" 2> "$W/err"
-}
-msize() {   # msize <file> <seq> <res> <stream> <dpi> <margins> <wmhm> <insets> [<end>]: a map-size file
-    printf 'wocsize 1\nseq %s\nowner test\nsize 1088 480\ncp_mm 138 61\ncp_safe 8 368 534 72\naa_res %s\naa_stream %s\naa_dpi %s %s\naa_margins %s\naa_wmhm %s\naa_insets %s\naa_crop 1280 720 0 0 1280 564\nend %s\n' \
-        "$2" "$3" "$4" "$5" "$5" "$6" "$7" "$8" "${9:-$2}" > "$1"
-}
-wide() { msize "$1" "${2:-1}" 3 "1920 1080" 180 "0 0 0 360" "0 360" "505 108 526 60" "${3:-}"; }   # 1600x600
-apd() { msize "$1" "${2:-5}" 2 "1280 720" 180 "0 0 0 156" "0 156" "336 84 352 48"; }               # 1088x480, aapd's own
-APD="cluster 2 180 180 0 0 0 156 0 156 336 84 352 48 336 84 352 48"
-WIDE="cluster 3 180 180 0 0 0 360 0 360 505 108 526 60 505 108 526 60"
-aplan "$W/pa" "$(aaline)"
-wide "$MS"
-out=$(arun "$W/pa" setup print other print session print)
-[ "$out" = "create 0 hooked
-setup 0 pool hooked
-$APD
-main 0 3 160
-other 1 1 1
-$APD
-main 0 3 160
-session 1 1
-$WIDE
-main 0 3 160" ] && ok "Android Auto: the cluster's keys are the file's after the connection's read of its resolution, and only then; the main display's stay" \
-    || bad "aa refresh: '$out' $(cat "$W/err")"
-grep -q 'map size: on: ' "$W/err" && grep -q "map size: this connection's cluster display: 1920x1080 stream, 180/180 dpi" "$W/err" \
-    && ok "Android Auto: stderr says the hook is on and what the connection took" || bad "aa stderr: $(cat "$W/err")"
-cmp -s "$SES" "$MS" && ok "Android Auto: the session file holds the map-size file the connection took, as it read" || bad "aa session: '$(cat "$SES")'"
-out=$(arun "$W/pa" setup other)
-[ ! -s "$SES" ] && ok "Android Auto: no connection's read, the session file untouched" || bad "aa session before a connection: '$(cat "$SES")'"
-apd "$MS"
-out=$(arun "$W/pa" setup session print)
-[ "$(echo "$out" | sed -n 4p)" = "$APD" ] && ! grep -q "this connection's cluster display" "$W/err" && cmp -s "$SES" "$MS" \
-    && ok "Android Auto: a file with the geometry the display has changes nothing, says nothing; the session file names it" || bad "aa same: '$out' $(cat "$W/err" "$SES")"
-wide "$MS"; wide "$W/aa/took"; wide "$W/aa/bad"; sed -i 's/^aa_res 3$/aa_res 4/' "$W/aa/bad"
-out=$(arun "$W/pa" setup session put "$W/aa/bad" session print)
-[ "$(echo "$out" | sed -n 5p)" = "$WIDE" ] && cmp -s "$SES" "$W/aa/took" \
-    && ok "Android Auto: a bad file at the next connection: the display keeps the last file's geometry, the session file names that file" || bad "aa kept: '$out' $(cat "$SES")"
-wide "$MS"; rm -f "$SES"
-out=$(WOC_PATCH_PLAN=$W/pa WOC_PATCH_RESULT=$W/result WOC_AA_SESSION=$SES LD_PRELOAD=$LIB "$AAS" "$MS" setup session session print 2> "$W/err")
-[ "$(echo "$out" | sed -n 5p)" = "$WIDE" ] && [ ! -e "$SES" ] && [ "$(grep -c "$SES cannot be written" "$W/err")" -eq 1 ] \
-    && ok "Android Auto: no session file: none made, said once, the display still the file's" || bad "aa no session file: '$out' $(cat "$W/err")"
-out=$(WOC_PATCH_PLAN=$W/pa WOC_PATCH_RESULT=$W/result LD_PRELOAD=$LIB "$AAS" "$MS" setup session print 2> "$W/err")
-[ "$(echo "$out" | sed -n 4p)" = "$WIDE" ] && grep -q 'the session.s in no file' "$W/err" && ok "Android Auto: no WOC_AA_SESSION: the display still the file's" || bad "aa no env: '$out' $(cat "$W/err")"
-
-# A file that is not whole and consistent: the values stay aapd's, said once.
-badfile() {   # badfile <name> <command making $MS>
-    n=$1; shift
-    rm -f "$MS"
-    "$@"
-    out=$(arun "$W/pa" setup session session print | sed -n 5p)
-    [ "$out" = "$APD" ] && [ "$(grep -c 'the cluster display keeps the geometry it has' "$W/err")" -eq 1 ] && [ -e "$SES" ] && [ ! -s "$SES" ] \
-        && ok "Android Auto: $n: the cluster's keys stay aapd's, said once; the session file empty" || bad "aa $n: '$out' $(cat "$W/err" "$SES")"
-}
-cut_short() { wide "$MS"; head -c -6 "$MS" > "$MS.x"; mv "$MS.x" "$MS"; }
-sed_wide() { wide "$MS"; sed -i "$1" "$MS"; }
-badfile "no file" true
-badfile "a file cut short" cut_short
-badfile "an end that is not its seq" wide "$MS" 1 2
-badfile "version 2" sed_wide 's/^wocsize 1$/wocsize 2/'
-badfile "a key missing" sed_wide '/^aa_insets /d'
-badfile "a key twice" sed_wide 's/^\(aa_dpi .*\)$/\1\n\1/'
-badfile "a number that is not one" sed_wide 's/^aa_dpi 180/aa_dpi 18x/'
-badfile "a field too many" sed_wide 's/^aa_wmhm 0 360$/aa_wmhm 0 360 1/'
-badfile "a resolution that is not its stream" sed_wide 's/^aa_stream 1920 1080$/aa_stream 1280 720/'
-badfile "margins outside the stream" sed_wide 's/^aa_margins 0 0 0 360$/aa_margins 0 0 0 1080/'
-badfile "insets outside the UI" sed_wide 's/^aa_insets 505 108 526 60$/aa_insets 900 108 1100 60/'
-badfile "a density out of range" sed_wide 's/^aa_dpi 180 180$/aa_dpi 180 9999/'
-
-# A session ended only for a geometry it did not take, and only while one
-# is active.
-wide "$MS"; apd "$W/aa/apd"; cp "$W/aa/apd" "$W/aa/apd.txt"
-out=$(arun "$W/pa" setup session state 4 put "$W/aa/apd" bye 3000 session print)
-[ "$out" = "create 0 hooked
-setup 0 pool hooked
-session 1 1
-bye 1 reason 1
-session 1 1
-$APD
-main 0 3 160" ] && grep -q 'the session ended with DisconnectSession(1)' "$W/err" && cmp -s "$SES" "$W/aa/apd.txt" \
-    && ok "Android Auto: a new geometry while a session is active ends it (DisconnectSession(1)); the next connection takes it, the session file names it" \
-    || bad "aa bye: '$out' $(cat "$W/err" "$SES")"
-wide "$MS"; wide "$W/aa/seq" 2
-out=$(arun "$W/pa" setup session state 4 put "$W/aa/seq" bye 1000)
-[ "$(echo "$out" | tail -1)" = "no bye" ] && ok "Android Auto: a file whose seq alone changed ends nothing" || bad "aa seq: '$out' $(cat "$W/err")"
-wide "$MS"; apd "$W/aa/apd"
-out=$(arun "$W/pa" setup session state 1 put "$W/aa/apd" bye 1000)
-[ "$(echo "$out" | tail -1)" = "no bye" ] && ok "Android Auto: no session active, nothing ended" || bad "aa idle: '$out' $(cat "$W/err")"
-wide "$MS"; apd "$W/aa/apd"
-out=$(arun "$W/pa" setup state 4 put "$W/aa/apd" bye 1000)
-[ "$(echo "$out" | tail -1)" = "no bye" ] && ok "Android Auto: before any connection read the file, nothing ended" || bad "aa no session: '$out' $(cat "$W/err")"
-wide "$MS"; apd "$W/aa/apd"
-out=$(arun "$W/pa" setup session state 2 put "$W/aa/apd" sleep 700 state 4 bye 3000)
-[ "$(echo "$out" | tail -1)" = "bye 1 reason 1" ] && ok "Android Auto: a session still starting is ended once it is active" || bad "aa starting: '$out' $(cat "$W/err")"
-wide "$MS"; wide "$W/aa/bad"; sed -i '/^aa_res /d' "$W/aa/bad"
-out=$(arun "$W/pa" setup session state 4 put "$W/aa/bad" bye 1000)
-[ "$(echo "$out" | tail -1)" = "no bye" ] && grep -q 'no aa_res' "$W/err" && ok "Android Auto: a bad file ends nothing" || bad "aa bad put: '$out' $(cat "$W/err")"
-aplan "$W/pa3" "$(aaline "" 3)"
-wide "$MS"; apd "$W/aa/apd"
-out=$(arun "$W/pa3" setup session state 4 put "$W/aa/apd" bye 3000)
-[ "$(echo "$out" | tail -1)" = "bye 1 reason 3" ] && ok "Android Auto: DisconnectSession is given the plan's reason" || bad "aa reason: '$out' $(cat "$W/err")"
-
-# What does not check is left as it ships.
-astock() {   # astock <name> <plan> <stderr pattern|-> [VAR=value]: nothing hooked, nothing ended, no session file written
-    n=$1 p=$2 e=$3; shift 3
-    wide "$MS"; apd "$W/aa/apd"; : > "$SES"
-    out=$(env "$@" WOC_AA_SESSION="$SES" sh -c ': > "$0"; WOC_PATCH_PLAN=$1 WOC_PATCH_RESULT=$0 LD_PRELOAD=$2 "$3" "$4" setup session print state 4 put "$5" bye 1000 2> "$6"' \
-        "$W/result" "$p" "$LIB" "$AAS" "$MS" "$W/aa/apd" "$W/err")
-    [ "$(echo "$out" | sed -n 4p)" = "$APD" ] && [ "$(echo "$out" | tail -1)" = "no bye" ] && { [ "$e" = - ] || grep -q "$e" "$W/err"; } && [ ! -s "$SES" ] \
-        && ok "Android Auto: $n: the cluster's keys stay aapd's, nothing ended, the session file empty" || bad "aa $n: '$out' $(cat "$W/err" "$SES")"
-}
-aplan "$W/pn"
-astock "a plan without the aa-size line" "$W/pn" -
-grep -q 'map size' "$W/err" && bad "aa no line: said '$(cat "$W/err")'" || ok "Android Auto: a plan without the aa-size line says nothing of it"
-aplan "$W/pb" "$(aaline 0000000000000000000000000000000000000000)"
-astock "another build of the library" "$W/pb" 'not of the library build the plan was made for'
-astock "an object of another class" "$W/pa" 'its class is not CinemoAndroidAuto' WOC_TEST_AA=other
-astock "a setup pool that is not an NmeMetapool" "$W/pa" 'no NmeMetapool at 0x310' WOC_TEST_POOL=other
-{ echo "wocplan 1"; echo "build-id $(buildid "$AAS")"; echo "edit header 0 00000000 7f454c46"; aaline; echo "end 1"; } > "$W/pu"
-astock "the plan's edits not applied" "$W/pu" 'not applied'
-aplan "$W/po" "$(aaline)"; sed -i "s/^build-id .*/build-id $(buildid "$BIN")/" "$W/po"
-astock "another program's plan" "$W/po" -
-astock "no plan" "$W/none" -
-for l in "aa-size map-size $aalib 5 15 88 310 3d0 1 4 1" "aa-size $MS $aalib 5 5 88 310 3d0 1 4 1" "aa-size $MS $aalib 5 15 84 310 3d0 1 4 1" \
-         "aa-size $MS $aalib 5 15 88 310 3d1 1 4 1" "aa-size $MS $aalib 5 15 88 310 3d0 4 4 1" "aa-size $MS $aalib 5 15 88 310 3d0 1 4 6" \
-         "aa-size $MS $aalib 5 15 88 310 3d0 1 4" "aa-size $MS $aalib 5 15 88 310 3d0 1 4 1 1" "aa-size $MS/ $aalib 5 15 88 310 3d0 1 4 1" \
-         "aa-size $MS xyz 5 15 88 310 3d0 1 4 1" "aa-size $MS $aalib 256 15 88 310 3d0 1 4 1"; do
-    aplan "$W/pl" "$l"
-    astock "a bad aa-size line ($l)" "$W/pl" 'bad aa-size line'
-done
-aplan "$W/p2a" "$(aaline)" "$(aaline)"
-astock "two aa-size lines" "$W/p2a" 'more than one aa-size line'
-
-# CarPlay's cluster geometry: the hook against the stand-ins of Cinemo's
-# CarPlay library (cinemo_cp.c), glib's main loop and Qt's
-# QCoreApplication::self (mainloop.c), driven by cpsize.c as carplay would;
-# only in the plan's program, only with its cp-size line.
-CPS=$D/cpsize
-cplib=$(buildid "$D/libcinemo-cp.so")
-cpv() { "$CPS" dump | awk -v k="$1" '$1 == k { print $2 " " $3 }'; }   # "<vaddr> <bytes>"
-TAILV=$(cpv tail) RECONFV=$(cpv reconf) GETV=$(cpv get) SETV=$(cpv set)
-mkdir -p "$W/cp"
-CMS=$W/cp/map-size
-cpline() { echo "cp-size $CMS ${1:-$cplib} 22 26 27 d ${2:-$TAILV} ${3:-$RECONFV} $GETV $SETV 20 20 108 190"; }
-cpplan() {   # cpplan <file> [line...]: cpsize's plan: Edit 4's four immediates to the default geometry, and the lines
-    f=$1; shift
-    { echo "wocplan 1"; echo "build-id $(buildid "$CPS")"
-      echo "edit res-mm $(cpv res-mm) 8a0000003d000000"; echo "edit res-px $(cpv res-px) 40040000e0010000"
-      echo "edit res-safe1 $(cpv res-safe1) 0000000008000000"; echo "edit res-safe2 $(cpv res-safe2) 7001000016024800"
-      for l in "$@"; do echo "$l"; done; echo "end 4"; } > "$f"
-}
-crun() {   # crun <plan> <step>...: cpsize's output; its stderr in $W/err
+# CarPlay's keyframe request: carplay's ICinemoCarPlay hooked against the
+# Cinemo stand-in (kf_cinemo.c), the request's folder watched from the glib
+# stand-in's main loop (kf_loop.c), keyframe.c playing carplay.
+KF=$D/keyframe KD=$W/kf
+UUID=dd44b566-fa53-4893-b573-b6344b262958 URL=maps:/car/instrumentcluster/map
+gplan "$W/pk" "$KF"
+kfrun() {   # kfrun <plan> <keyframe.c's args>
     p=$1; shift
     : > "$W/result"
-    WOC_PATCH_PLAN=$p WOC_PATCH_RESULT=$W/result LD_PRELOAD=$LIB "$CPS" "$CMS" "$@" 2> "$W/err"
+    WOC_PATCH_PLAN=$p WOC_PATCH_RESULT=$W/result WOC_KEYFRAME_DIR=$KD LD_PRELOAD=$LIB "$KF" "$@" 2> "$W/err"
 }
-csize() {   # csize <file> <seq> <w> <h> <mmw> <mmh> <safe> [<end>]: a map-size file, with Android Auto's lines too
-    printf 'wocsize 1\nseq %s\nowner test\nsize %s %s\ncp_mm %s %s\ncp_safe %s\naa_res 2\naa_stream 1280 720\nend %s\n' "$2" "$3" "$4" "$5" "$6" "$7" "${8:-$2}" > "$1"
-}
-cdef() { csize "$1" "${2:-1}" 1088 480 138 61 "8 368 534 72"; }
-cwide() { csize "$1" "${2:-2}" 1600 600 203 76 "12 460 786 90"; }
-DEFI="info 1088x480 138x61 8x368+534+72"
-WIDEI="info 1600x600 203x76 12x460+786+90"
-cpplan "$W/pc" "$(cpline)"
-cdef "$CMS"
-out=$(crun "$W/pc" print byes)
-[ "$out" = "start 0 hooked
-$DEFI kept 1 refused 0 pending 0
-byes 0 - null" ] && grep -q 'map size: on: .*carplay starts with 1088x480 at 138x61mm, safe 8x368 at 534,72 (file seq 1)' "$W/err" \
-    && ok "CarPlay: carplay's start hands Cinemo the file's geometry, the object hooked" || bad "cp start: '$out' $(cat "$W/err")"
-cwide "$CMS"
-out=$(crun "$W/pc" print)
-[ "$(echo "$out" | sed -n 2p)" = "$WIDEI kept 1 refused 0 pending 0" ] && ok "CarPlay: a file of another size at carplay's start: its start describes that one" || bad "cp start wide: '$out' $(cat "$W/err")"
-rm -f "$CMS"
-out=$(crun "$W/pc" print)
-[ "$(echo "$out" | sed -n 2p)" = "$DEFI kept 1 refused 0 pending 0" ] && grep -q "carplay starts with the plan's 1088x480" "$W/err" \
-    && ok "CarPlay: no file at carplay's start: the plan's geometry" || bad "cp start no file: '$out' $(cat "$W/err")"
+rm -rf "$KD"; mkdir "$KD"
+out=$(kfrun "$W/pk" stream main 2600 "100:req=keyframe 1" "300:req=keyframe 2" "1900:req=showui 3" "2200:req=showui 4")
+[ "$out" = "vtable hooked forces 3 shows 2 uuid $UUID url $URL showuuid $UUID" ] \
+    && ok "keyframe: requests call ForceKeyframe and ShowUI with carplay's uuid and URL, at most every 1.5 s and 30 s" || bad "keyframe: '$out' $(cat "$W/err")"
+grep -q 'keyframe: on: ForceKeyframe slot 7, ShowUI slot 11; watching' "$W/err" && grep -q "request 1: ForceKeyframe(\"$UUID\") returned 0x0" "$W/err" \
+    && grep -q "request 3: ShowUI(\"$URL\", \"$UUID\") returned 0x0" "$W/err" && ! grep -q 'request [24]:' "$W/err" \
+    && ok "keyframe: stderr names the slots and each call made" || bad "keyframe stderr: $(cat "$W/err")"
+out=$(kfrun "$W/pk" nostream main 600 "100:req=keyframe 1")
+[ "$out" = "vtable hooked forces 0 shows 0 uuid - url - showuuid -" ] && grep -q 'request 1: carplay has not started the cluster stream' "$W/err" \
+    && ok "keyframe: before carplay starts the cluster stream nothing is asked" || bad "keyframe nostream: '$out' $(cat "$W/err")"
+rm -rf "$KD"
+out=$(kfrun "$W/pk" stream main 2900 "300:mkdir" "2500:req=keyframe 1")
+[ "$out" = "vtable hooked forces 2 shows 1 uuid $UUID url $URL showuuid $UUID" ] && grep -q 'is not there' "$W/err" && grep -q "watching $KD" "$W/err" \
+    && ok "keyframe: a folder made after carplay starts is watched once there" || bad "keyframe late folder: '$out' $(cat "$W/err")"
+out=$(kfrun "$W/pk" stream main 3000 "100:rmdir" "300:mkdir" "2600:req=keyframe 1")
+[ "$out" = "vtable hooked forces 2 shows 1 uuid $UUID url $URL showuuid $UUID" ] && grep -q "watching $KD" "$W/err" \
+    && ok "keyframe: a folder removed and made again (the render restarting) is watched again" || bad "keyframe folder again: '$out' $(cat "$W/err")"
+out=$(kfrun "$W/pk" stream thread 600 "100:req=keyframe 1")
+[ "$out" = "vtable hooked forces 1 shows 1 uuid $UUID url $URL showuuid $UUID" ] && grep -q "not carplay's main thread: off" "$W/err" \
+    && ok "keyframe: a main loop off carplay's main thread asks nothing" || bad "keyframe thread: '$out' $(cat "$W/err")"
+out=$(kfrun "$W/pk" stream main 600 "100:req=hello")
+[ "$out" = "vtable hooked forces 1 shows 1 uuid $UUID url $URL showuuid $UUID" ] && grep -q 'neither keyframe nor showui' "$W/err" \
+    && ok "keyframe: a request of another kind asks nothing" || bad "keyframe other request: '$out' $(cat "$W/err")"
+out=$(export WOC_TEST_KF=error; kfrun "$W/pk" stream main 600 "100:req=keyframe 1")
+[ "$out" = "vtable hooked forces 2 shows 1 uuid $UUID url $URL showuuid $UUID" ] && grep -q "ForceKeyframe(\"$UUID\") returned 0x80004005" "$W/err" \
+    && ok "keyframe: Cinemo's error said, carplay runs on" || bad "keyframe error: '$out' $(cat "$W/err")"
+out=$(export LD_LIBRARY_PATH=$D/bare; kfrun "$W/pk" stream main 600 "100:req=keyframe 1")
+[ "$out" = "vtable hooked forces 2 shows 1 uuid $UUID url $URL showuuid $UUID" ] && grep -q 'on: ForceKeyframe slot 7, ShowUI slot 11' "$W/err" \
+    && LD_LIBRARY_PATH=$D/bare ldd "$KF" | grep -q "$D/bare/libkfcinemo.so" && strings -a "$D/bare/libkfcinemo.so" | grep -qx '\[0x%p\]->ForceKeyframe()' \
+    && ok "keyframe: a library logging ForceKeyframe() without its argument: found the same" || bad "keyframe bare text: '$out' $(cat "$W/err")"
+out=$(export WOC_TEST_KF=other; kfrun "$W/pk" stream main 600 "100:req=keyframe 1")
+[ "$out" = "vtable stock forces 1 shows 1 uuid $UUID url $URL showuuid $UUID" ] && grep -q 'does not check (its class is not CinemoCarPlay' "$W/err" \
+    && ok "keyframe: another class: its vtable left, nothing asked" || bad "keyframe other class: '$out' $(cat "$W/err")"
+out=$(export WOC_TEST_KF=twice; kfrun "$W/pk" stream main 600 "100:req=keyframe 1")
+[ "$out" = "vtable stock forces 1 shows 1 uuid $UUID url $URL showuuid $UUID" ] && grep -q 'not one slot each for ForceKeyframe and ShowUI' "$W/err" \
+    && ok "keyframe: ShowUI in two slots: its vtable left" || bad "keyframe twice: '$out' $(cat "$W/err")"
+out=$(WOC_KEYFRAME_DIR=kf WOC_PATCH_PLAN=$W/pk WOC_PATCH_RESULT=$W/result LD_PRELOAD=$LIB "$KF" stream main 300 2> "$W/err")
+[ "$out" = "vtable stock forces 1 shows 1 uuid $UUID url $URL showuuid $UUID" ] && grep -q 'keyframe: off: the request.s folder is not an absolute path' "$W/err" \
+    && ok "keyframe: a folder that is not an absolute path: off" || bad "keyframe relative: '$out' $(cat "$W/err")"
+out=$(WOC_KEYFRAME_DIR=$KD LD_PRELOAD=$LIB "$KF" stream main 600 "100:req=keyframe 1" 2>&1)
+[ "$out" = "vtable stock forces 1 shows 1 uuid $UUID url $URL showuuid $UUID" ] && ok "keyframe: no plan: stock, silent" || bad "keyframe unarmed: '$out'"
+out=$(kfrun "$W/pg" stream main 600 "100:req=keyframe 1")
+[ "$out" = "vtable stock forces 1 shows 1 uuid $UUID url $URL showuuid $UUID" ] && [ ! -s "$W/err" ] \
+    && ok "keyframe: another program's plan: stock, silent" || bad "keyframe other plan: '$out' $(cat "$W/err")"
+out=$(grun "$W/pg" cinemo "$GUIDE")
+! grep -q 'keyframe' "$W/err" && ok "keyframe: silent in a program without CinemoCreateCarPlay" || bad "keyframe in guide: $(cat "$W/err")"
 
-cdef "$CMS"; cwide "$W/cp/wide"
-out=$(crun "$W/pc" put "$W/cp/wide" loop 400 print byes)
-[ "$out" = "start 0 hooked
-$WIDEI kept 2 refused 0 pending 0
-byes 0 - null" ] && grep -q "CarPlay's cluster display follows $CMS (on carplay's main thread)" "$W/err" \
-    && grep -q "CarPlay's cluster display: 1600x600 at 203x76mm, safe 12x460 at 786,90 (was 1088x480 at 138x61mm, safe 8x368 at 534,72; file seq 2)" "$W/err" \
-    && grep -q 'carplay set up its info again: the phone.s next session takes the geometry' "$W/err" \
-    && ok "CarPlay: a new geometry with no session: carplay sets up its info again at once, on its main thread; nothing ended" || bad "cp idle: '$out' $(cat "$W/err")"
-cdef "$CMS"; cdef "$W/cp/seq" 7
-out=$(crun "$W/pc" put "$W/cp/seq" loop 400 print)
-[ "$(echo "$out" | sed -n 2p)" = "$DEFI kept 1 refused 0 pending 0" ] && ! grep -q "CarPlay's cluster display:" "$W/err" \
-    && ok "CarPlay: a file whose seq alone changed changes nothing" || bad "cp seq: '$out' $(cat "$W/err")"
-cdef "$CMS"; cwide "$W/cp/bad"; sed -i '/^cp_safe /d' "$W/cp/bad"
-out=$(crun "$W/pc" put "$W/cp/bad" loop 400 print)
-[ "$(echo "$out" | sed -n 2p)" = "$DEFI kept 1 refused 0 pending 0" ] && [ "$(grep -c 'no cp_safe: the cluster display keeps the geometry it has' "$W/err")" -eq 1 ] \
-    && ok "CarPlay: a file that is not whole changes nothing, said once" || bad "cp bad: '$out' $(cat "$W/err")"
-for b in "s/^size 1600 600$/size 1601 600/" "s/^cp_safe 12 460 786 90$/cp_safe 12 460 1590 90/" "s/^cp_mm 203 76$/cp_mm 0 76/" "s/^end 2$/end 3/"; do
-    cdef "$CMS"; cwide "$W/cp/bad"; sed -i "$b" "$W/cp/bad"
-    out=$(crun "$W/pc" put "$W/cp/bad" loop 300 print)
-    [ "$(echo "$out" | sed -n 2p)" = "$DEFI kept 1 refused 0 pending 0" ] && grep -q 'the cluster display keeps the geometry it has' "$W/err" \
-        && ok "CarPlay: a file not taken ($b) changes nothing" || bad "cp bad ($b): '$out' $(cat "$W/err")"
+# The cluster's map colours and view: carplay's hooks against the Cinemo
+# CarPlay stand-in (cinemo_cp.c), only with the plan's cp-view line for the
+# library build loaded.
+VIEW=$D/view CPLIB=$D/libcinemocp.so
+export WOC_TEST_CONF=$W/view.conf WOC_TEST_STATE=$W/view.state
+vplan() {   # vplan <file> [library build-id]: a plan for view with a cp-view line
+    { echo "wocplan 1"; echo "build-id $(readelf -n "$VIEW" | sed -n 's/.*Build ID: *\([0-9a-f]*\).*/\1/p')"
+      echo "edit header 0 7f454c46 7f454c46"
+      echo "cp-view $W/view.conf $W/view.state ${2:-$(readelf -n "$CPLIB" | sed -n 's/.*Build ID: *\([0-9a-f]*\).*/\1/p')} $("$VIEW" facts)"
+      echo "end 1"; } > "$1"
+}
+vplan "$W/pv"; vplan "$W/pv-other" 0123456789abcdef0123456789abcdef01234567
+vrun() {   # vrun <plan> [steps]
+    p=$1; shift
+    : > "$W/result"; : > "$W/view.state"
+    WOC_PATCH_PLAN=$p WOC_PATCH_RESULT=$W/result LD_PRELOAD=$LIB "$VIEW" "$@" 2> "$W/err"
+}
+CL=dd44b566-fa53-4893-b573-b6344b262958 MAIN=13997179-6b5c-4b0c-b182-4de0b4b3ff43
+rm -f "$W/view.conf"
+out=$(vrun "$W/pv" hooked info night0 state2 wait commands info)
+[ "$out" = "night hooked
+info cluster nightMode 1 keys 1
+night 0 -> 0
+info cluster nightMode 1 keys 1" ] && grep -q '^hooks on$' "$W/view.state" \
+    && ok "view: no settings file: nothing sent, the cluster's nightMode as carplay has it" || bad "view no file: '$out' $(cat "$W/err" "$W/view.state")"
+out=$(vrun "$W/pv" auto wait hooked info night0 state2 wait commands info)
+[ "$(echo "$out" | sed -n 1,3p)" = "night hooked
+info cluster nightMode 1 keys 1
+night 0 -> 0" ] && echo "$out" | grep -q "^command setNightMode nightMode false uuid $CL\$" && [ "$(echo "$out" | tail -1)" = "info cluster nightMode 0 keys 1" ] \
+    && ok "view: Auto: the car's day sent to the cluster at the session's start, /info follows it" || bad "view auto: '$out' $(cat "$W/err" "$W/view.state")"
+out=$(vrun "$W/pv" night info state2 wait commands info day wait commands info)
+echo "$out" | grep -q "^command setNightMode nightMode true uuid $CL\$" && echo "$out" | grep -q '^info cluster nightMode 1 keys 1$' \
+    && [ "$(echo "$out" | tail -2)" = "command setNightMode nightMode false uuid $CL
+info cluster nightMode 0 keys 1" ] && ok "view: Night, then Day while the session runs: each sent at once, /info follows" || bad "view night/day: '$out' $(cat "$W/err")"
+out=$(vrun "$W/pv" night state2 wait night1 night0 wait commands)
+[ -z "$(echo "$out" | grep '^command')" ] && ok "view: Night: nothing sent before the phone named its cluster, the car's mode not followed" || bad "view fixed: '$out'"
+out=$(vrun "$W/pv" auto wait night0 info state2 wait commands night1 wait commands)
+[ "$(echo "$out" | grep '^command' | sed -n 1p)" = "command setNightMode nightMode false uuid $CL" ] \
+    && [ "$(echo "$out" | grep '^command' | tail -1)" = "command setNightMode nightMode true uuid $CL" ] \
+    && ok "view: Auto: the car's day sent, then its night mirrored to the cluster while the session runs" || bad "view mirror: '$out'"
+out=$(vrun "$W/pv" auto+panels wait info)
+[ "$(echo "$out" | sed -n 1,3p)" = "info cluster nightMode 1 keys 2
+panel uid $MAIN 1920 720 290 109 properties [] streams 1 originXPixels 0 originYPixels 0 zIndex 0 uuid $MAIN
+panel uid $CL 1088 480 138 61 properties [Instrument Cluster] streams 1 originXPixels 0 originYPixels 0 zIndex 0 uuid $CL" ] \
+    && grep -q '^panels-info 1$' "$W/view.state" && ok "view: Same map view: displayPanels, one panel a display, the cluster an Instrument Cluster" || bad "view panels: '$out' $(cat "$W/err" "$W/view.state")"
+out=$(vrun "$W/pv" auto+panels wait info info info info info info info)
+[ "$(echo "$out" | grep -c '^panel uid')" -eq 10 ] && [ "$(echo "$out" | tail -1)" = "info cluster nightMode 1 keys 1" ] && grep -q '^panels-dropped 1$' "$W/view.state" \
+    && ok "view: the phone asking /info again and again with no lasting session: panels left out after 5, the state says so" || bad "view drop: '$out' $(cat "$W/view.state")"
+out=$(vrun "$W/pv" auto+panels wait info info info info info info auto wait auto+panels wait info)
+[ "$(echo "$out" | grep -c '^panel uid')" -eq 12 ] && grep -q '^panels-dropped 0$' "$W/view.state" \
+    && ok "view: Same map view turned on again after a drop: panels again, the count afresh" || bad "view re-tick: '$out' $(cat "$W/view.state")"
+out=$(vrun "$W/pv" auto+panels wait info state2 wait wait wait info)
+[ "$(echo "$out" | grep -c '^panel uid')" -eq 4 ] && ok "view: a connection's two /info answers: panels in both" || bad "view keep: '$out'"
+export WOC_TEST_DISPLAYS=1
+out=$(vrun "$W/pv" auto+panels wait info)
+unset WOC_TEST_DISPLAYS
+[ "$out" = "info cluster nightMode -1 keys 1" ] && grep -q 'not two displays' "$W/err" && ok "view: one display: /info left as it is" || bad "view one display: '$out' $(cat "$W/err")"
+out=$(vrun "$W/pv" newstate wait)
+[ "$(sed 2d "$W/view.state")" = "wocviewstate 1
+hooks on
+panels-info -
+panels-dropped 0
+end" ] && grep -q '^pid [1-9][0-9]*$' "$W/view.state" && ok "view: a state file made after carplay started gets the state, carplay's pid in it" || bad "view late state: $(cat "$W/view.state" "$W/err")"
+rm -f "$W/view.conf"
+out=$(vrun "$W/pv-other" hooked info night0 state2 wait commands)
+[ "$out" = "night stock
+info cluster nightMode 1 keys 1
+night 0 -> 0" ] && grep -q '^hooks off libNmeCarPlay is not the build the plan was made for$' "$W/view.state" \
+    && ok "view: another library build: nothing hooked, /info as Cinemo made it, the state says why" || bad "view other build: '$out' $(cat "$W/err" "$W/view.state")"
+# Both of carplay's ICinemoCarPlay hooks on one object: the keyframe
+# request's (on with the glib stand-in, view-kf) makes the vtable copy, the
+# cluster view sets its slot in it.
+VIEWKF=$D/view-kf
+{ echo "wocplan 1"; echo "build-id $(readelf -n "$VIEWKF" | sed -n 's/.*Build ID: *\([0-9a-f]*\).*/\1/p')"
+  echo "edit header 0 7f454c46 7f454c46"
+  echo "cp-view $W/view.conf $W/view.state $(readelf -n "$CPLIB" | sed -n 's/.*Build ID: *\([0-9a-f]*\).*/\1/p') $("$VIEW" facts)"
+  echo "end 1"; } > "$W/pvk"
+mkdir -p "$KD"; : > "$W/result"; : > "$W/view.state"
+out=$(WOC_PATCH_PLAN=$W/pvk WOC_PATCH_RESULT=$W/result WOC_KEYFRAME_DIR=$KD LD_PRELOAD=$LIB "$VIEWKF" slots auto wait info night0 state2 wait commands 2> "$W/err")
+[ "$(echo "$out" | sed -n 1p)" = "slots 7 ours 9 ours 11 ours" ] && echo "$out" | grep -q "^command setNightMode nightMode false uuid $CL\$" \
+    && ! grep -q 'keyframe.*off\|cluster view: off' "$W/err" \
+    && ok "view and keyframe: both hooks on one object, ForceKeyframe, SetNightMode and ShowUI ours, the colours sent" || bad "view+keyframe: '$out' $(cat "$W/err")"
+out=$(vrun "$W/pg" hooked info)
+[ "$out" = "night stock
+info cluster nightMode 1 keys 1" ] && [ ! -s "$W/view.state" ] && ok "view: a plan without a cp-view line: nothing hooked" || bad "view no line: '$out'"
+# CarPlay's cluster map layouts: the plan's cp-layouts line against the
+# Cinemo stand-in (lay_cinemo.c, carplay 22.28.3's structs), the glib
+# stand-in's main loop (kf_loop.c) and layouts.c playing carplay and the
+# render's view socket.
+LAY=$D/layouts LW=$W/lay
+LAYID=$(readelf -n "$D/liblaycinemo.so" | sed -n 's/.*Build ID: *\([0-9a-f]*\).*/\1/p')
+GEOM="440 1e0 8a 3d 8 170 216 48"
+FACTS="38 40 70 28 18 20 40 48 20 10 18 50 58 60 c8 0 8 10 a8"
+lplan() {   # lplan <file> [<library build-id>]: a plan for layouts.c with the line
+    { echo "wocplan 1"; echo "build-id $(readelf -n "$LAY" | sed -n 's/.*Build ID: *\([0-9a-f]*\).*/\1/p')"
+      echo "edit header 0 7f454c46 7f454c46"
+      echo "cp-layouts $LW/cat/layouts $LW/run $LW/view.sock ${2:-$LAYID} $GEOM $FACTS"; echo "end 1"; } > "$1"
+}
+lrun() {    # lrun <plan> <layouts.c's args after its folder>
+    p=$1; shift
+    rm -rf "$LW"; mkdir -p "$LW/cat" "$W/kf"; [ -n "${LNORUN:-}" ] || mkdir "$LW/run"
+    : > "$W/result"
+    keydir=$W/kf; [ -z "${LNOKEY:-}" ] || keydir=disabled
+    WOC_PATCH_PLAN=$p WOC_PATCH_RESULT=$W/result WOC_KEYFRAME_DIR=$keydir LD_PRELOAD=$LIB "$LAY" "$LW" "$@" 2> "$W/err"
+}
+lplan "$W/pl"
+MAPA="[1088x480+0+0 safe 8x368+534+72]" PANA="[1920x720+0+0 safe 1920x720+0+0]" PHONEA="[1088x480+0+0 safe 504x368+286+72]"
+CAT='woclayouts 1\ngen 0123456789abcdef\nlayout zed.app/wide 1632 720 1000 560 316 80\nlayout acme/tall 960 720 400 600 280 60\nlayout acme/same 1632 720 1000 560 316 80\nlayout acme/map 1088 480 8 368 534 72\nend\n'
+CAT2='woclayouts 1\ngen fedcba9876543210\nlayout acme/tall 960 720 400 600 280 60\nend\n'
+
+out=$(lrun "$W/pl" 300)
+case "$out" in "ret 0 cb 0 0 0 sir 1 areas 3 px 1920x720 mm 244x92 init 0 adj 2 $MAPA $PANA $PHONEA uva 0 index 0 others 0 uuid -"*) ok "layouts: the built-ins declared as specified: woc/map as Edit 4 has it, woc/panel whole, woc/phone wide, 1920x720 at the same pitch, every other area adjacent";;
+    *) bad "layouts built-ins: '$out' $(cat "$W/err")";; esac
+grep -q '^area 0 1088 480 0 0 8 368 534 72 woc/map$' "$LW/run/carplay.session" && grep -q '^area 1 1920 720 0 0 1920 720 0 0 woc/panel$' "$LW/run/carplay.session" \
+    && grep -q '^area 2 1088 480 0 0 504 368 286 72 woc/phone$' "$LW/run/carplay.session" && grep -q '^gen builtin$' "$LW/run/carplay.session" && ok "layouts: carplay.session lists the built-ins" || bad "layouts session: $(cat "$LW/run/carplay.session" "$W/err")"
+grep -q 'layouts: on: SetInitialInfoResponse slot 22, SetCallbacks slot 21, UpdateViewArea slot 31' "$W/err" && grep -q 'layouts: 3 areas declared for the cluster dd44b566' "$W/err" \
+    && ok "layouts: stderr names the slots and the areas" || bad "layouts stderr: $(cat "$W/err")"
+
+mapurl='maps:/car/instrumentcluster/map'
+phoneurl='maps:/car/instrumentcluster?showETA=yes'
+out=$(lrun "$W/pl" 900 "50:ev=i" "100:ev=s" "150:map" "200:req=select 1 0" "300:req=select 2 2" "400:main" "500:recover" "600:map" "700:req=select 3 0" "800:map")
+[ "$(grep '^show ' "$W/err")" = "show cluster $mapurl
+show cluster $phoneurl
+show other $mapurl
+show cluster $phoneurl
+show cluster $phoneurl
+show cluster $mapurl
+show cluster $mapurl" ] && echo "$out" | grep -q 'uva 3 index 0 others 2' \
+    && ok "layouts: live full page and back, the chosen URL on recovery and stream start, the other display untouched" || bad "layouts switch: '$out' $(cat "$W/err")"
+out=$(lrun "$W/pl" 850 "50:req=select 1 2" "150:ev=i" "200:ev=s" "300:map" "350:ev=v" "400:ev=f" "500:ev=i" "550:ev=s" "650:map" "750:req=select 2 1")
+echo "$out" | grep -q 'uva 4 index 1 others 2' && grep -q 'select 1: UpdateViewArea.* returned 0xd' "$W/err" \
+    && [ "$(grep '^show ' "$W/err")" = "show cluster $phoneurl
+show cluster $phoneurl
+show cluster $mapurl" ] \
+    && ok "layouts: before the stream, the first ShowUI is the full page, reselected on reconnect, a host gets the map alone" || bad "layouts first page: '$out' $(cat "$W/err")"
+out=$(lrun "$W/pl" 600 "50:ev=i" "100:ev=s" "150:map" "200:app" "300:req=select 1 2" "400:app" "500:req=select 2 0")
+[ "$(grep '^show ' "$W/err")" = "show cluster $mapurl
+show cluster app:/cluster
+show cluster app:/cluster" ] && ok "layouts: changing the card with another page on the cluster leaves that page alone" || bad "layouts another app: '$out' $(cat "$W/err")"
+out=$(export WOC_TEST_LAY=refuse-page; lrun "$W/pl" 500 "50:ev=i" "100:ev=s" "150:req=select 1 2" "250:map" "350:req=select 2 0")
+[ "$(grep '^show ' "$W/err")" = "show cluster $phoneurl
+show cluster $mapurl" ] && ! grep -q 'woc/phone' "$LW/run/carplay.session" && echo "$out" | grep -q 'uva 2 index 0 others 2' \
+    && ok "layouts: the full page refused at stream start, carplay's own URL used, the render offered only the remaining areas" || bad "layouts page refused: '$out' $(cat "$W/err")"
+out=$(export WOC_TEST_LAY=refuse-select; lrun "$W/pl" 500 "50:ev=i" "100:ev=s" "150:map" "250:req=select 1 2" "350:req=select 2 1")
+[ "$(grep '^show ' "$W/err")" = "show cluster $mapurl" ] && ! grep -q 'woc/phone' "$LW/run/carplay.session" && echo "$out" | grep -q 'uva 2 index 1 others 2' \
+    && ok "layouts: the wide area refused on selection, the map kept and the panel still selectable" || bad "layouts select refused: '$out' $(cat "$W/err")"
+out=$(LNOKEY=1 lrun "$W/pl" 300)
+echo "$out" | grep -q 'areas 2 px 1920x720' && ! grep -q 'woc/phone' "$LW/run/carplay.session" \
+    && ok "layouts: without ShowUI the map and panel remain available" || bad "layouts noshow: '$out' $(cat "$W/err")"
+out=$(lrun "$W/pl" 500 "100:ev=i" "150:ev=f" "300:ev=i" "350:ev=f")
+echo "$out" | grep -q 'sir 2 areas 2 px 1920x720' && ! grep -q 'woc/phone' "$LW/run/carplay.session" \
+    && ok "layouts: a phone refusing the full page keeps the map and panel" || bad "layouts phone refusal: '$out' $(cat "$W/err")"
+
+out=$(lrun "$W/pl" 300 "0:cat=$CAT"; echo; cat "$LW/run/carplay.session")
+case "$out" in *"sir 2 areas 5 px 1920x720"*"$MAPA $PANA [1632x720+0+0 safe 1000x560+316+80] $PHONEA"*) \
+    echo "$out" | grep -q '^area 2 1632 720 0 0 1000 560 316 80 acme/same,zed.app/wide$' && echo "$out" | grep -q '^area 0 1088 480 0 0 8 368 534 72 woc/map,acme/map$' \
+    && echo "$out" | grep -q '^gen 0123456789abcdef$' && ok "layouts: a catalogue written with no session declared at once: by the id of each area's first layout, one area per geometry" \
+    || bad "layouts catalogue session: '$out'";;
+    *) bad "layouts catalogue: '$out' $(cat "$W/err")";; esac
+
+out=$(LNORUN=1 lrun "$W/pl" 300)
+case "$out" in "ret 0 cb 0 0 0 sir 1 areas 1 px 1088x480"*) [ "$(grep -c 'layouts: off: .*/run cannot be watched' "$W/err")" -eq 1 ] \
+    && [ "$(grep -c 'carplay.session cannot be written' "$W/err")" -eq 1 ] \
+    && ok "layouts: no run folder at carplay's start: said once, carplay's info untouched" || bad "layouts no folder stderr: $(cat "$W/err")";;
+    *) bad "layouts no folder: '$out' $(cat "$W/err")";; esac
+out=$(lrun "$W/pl" 300 "0:nobind")
+case "$out" in "ret 0 cb 0 0 0 sir 1 areas 1 px 1088x480 mm 138x61 init 0 adj 0 $MAPA uva 0"*) grep -q '^off .*takes no view notice' "$LW/run/carplay.session" \
+    && ok "layouts: the gate closed (an older render): carplay's info untouched, the session file says off" || bad "layouts gate session: $(cat "$LW/run/carplay.session")";;
+    *) bad "layouts gate: '$out' $(cat "$W/err")";; esac
+out=$(lrun "$W/pl" 300 "0:nobind" "100:bind")
+case "$out" in *"sir 2 areas 3 px 1920x720"*) ok "layouts: the render's socket appearing with no session: the areas declared then";;
+    *) bad "layouts late render: '$out' $(cat "$W/err")";; esac
+
+out=$(export WOC_TEST_LAY=refuse; lrun "$W/pl" 300)
+case "$out" in "ret 0 cb 0 0 0 sir 1 areas 1 px 1088x480 mm 138x61"*) grep -q "Cinemo refused the built-ins' 2 areas (0x5)" "$W/err" && grep -q '^off Cinemo refused' "$LW/run/carplay.session" \
+    && ok "layouts: Cinemo refusing the areas: carplay's info given again, its result returned, said" || bad "layouts refuse stderr: $(cat "$W/err" "$LW/run/carplay.session")";;
+    *) bad "layouts refuse: '$out' $(cat "$W/err")";; esac
+out=$(export WOC_TEST_LAY=refuse-catalogue; lrun "$W/pl" 700 "0:cat=$CAT" "300:cat=$CAT2"; echo; cat "$LW/run/carplay.session")
+case "$out" in "ret 0 cb 0 0 0 sir 3 areas 2 px 1920x720"*"gen builtin fallback fedcba9876543210"*) grep -q "Cinemo refused the catalogue 0123456789abcdef's 4 areas (0x5): the built-in layouts until it changes" "$W/err" \
+    && grep -q "Cinemo refused the catalogue fedcba9876543210's 3 areas (0x5)" "$W/err" \
+    && ok "layouts: Cinemo refusing the catalogue's areas: the built-ins at once, a changed catalogue tried again" || bad "layouts refuse catalogue stderr: $(cat "$W/err")";;
+    *) bad "layouts refuse catalogue: '$out' $(cat "$W/err")";; esac
+
+out=$(lrun "$W/pl" 600 "100:ev=i" "150:ev=s" "200:req=select 7 1" "400:ev=f"; echo; cat "$LW/run/carplay.active")
+case "$out" in *"cb 1 1 1"*"uva 1 index 1 others 2 uuid dd44b566-fa53-4893-b573-b6344b262958"*"active 7 1 0") ok "layouts: select calls UpdateViewArea with the cluster's uuid, the index and every other one; carplay's callbacks still called";;
+    *) bad "layouts select: '$out' $(cat "$W/err")";; esac
+out=$(lrun "$W/pl" 600 "0:cat=$CAT" "100:ev=i" "150:ev=s" "200:req=select 8 3"; echo; cat "$LW/run/carplay.active")
+case "$out" in *"uva 1 index 3 others 4 uuid dd44"*"active 8 3 0") ok "layouts: a high index of a larger set: every other index adjacent";;
+    *) bad "layouts select high: '$out' $(cat "$W/err")";; esac
+out=$(lrun "$W/pl" 600 "100:req=select 9 1" "200:ev=i" "300:ev=s"; echo; cat "$LW/run/carplay.active")
+case "$out" in *"uva 2 index 1 others 2"*"active 9 1 0") grep -q 'select 9: UpdateViewArea.* returned 0xd' "$W/err" \
+    && ok "layouts: 0xd (no session) tried again when the session starts" || bad "layouts 0xd stderr: $(cat "$W/err")";;
+    *) bad "layouts 0xd: '$out' $(cat "$W/err")";; esac
+out=$(lrun "$W/pl" 800 "100:req=select 9 1" "200:cat=$CAT" "400:ev=i" "500:ev=s"; echo; cat "$LW/run/carplay.active")
+case "$out" in *"sir 2 areas 5"*"uva 1 index 1"*"active 9 1 13") ok "layouts: a select of the table before (0xd) not tried again once the catalogue's areas are declared";;
+    *) bad "layouts pending across tables: '$out' $(cat "$W/err")";; esac
+out=$(lrun "$W/pl" 700 "0:cat=$CAT" "100:ev=i" "150:ev=s" "200:req=select 7 2" "300:ev=f" "400:ev=i" "450:ev=s"; echo; cat "$LW/run/carplay.active")
+case "$out" in *"uva 2 index 2 others 4"*"active 7 2 0") ok "layouts: the next session of the same table: the area last taken asked again at its start";;
+    *) bad "layouts replay: '$out' $(cat "$W/err")";; esac
+out=$(lrun "$W/pl" 900 "100:ev=i" "150:ev=s" "200:req=select 7 1" "300:ev=f" "400:cat=$CAT" "600:ev=i" "650:ev=s")
+case "$out" in *"sir 2 areas 5"*"uva 1 index 1 "*) ok "layouts: another table declared: the area taken in the one before not asked again";;
+    *) bad "layouts replay other table: '$out' $(cat "$W/err")";; esac
+out=$(lrun "$W/pl" 600 "100:sirt" "200:cat=$CAT" "300:ev=i" "350:ev=f")
+case "$out" in *"sir 2 areas 1 px 1088x480"*) grep -q 'off: carplay hands Cinemo its info off its main thread' "$W/err" \
+    && ok "layouts: carplay's info handed off its main thread: off, and never handed again by the preload" || bad "layouts off-main stderr: $(cat "$W/err")";;
+    *) bad "layouts off-main: '$out' $(cat "$W/err")";; esac
+out=$(lrun "$W/pl" 900 "100:ev=i" "150:ev=s" "200:req=select 7 1" "300:sirt" "400:req=select 8 1" "500:ev=f" "600:ev=i" "650:ev=s"; echo; cat "$LW/run/carplay.active" "$LW/run/carplay.session")
+case "$out" in *"sir 2 areas 1 px 1088x480"*"uva 1 index 1 "*"active 7 1 -1"*"area 1 1920 720"*) \
+    ok "layouts: carplay's info handed off its main thread after the areas were declared: forwarded untouched, no UpdateViewArea from then (the replay at the next session not called either)";;
+    *) bad "layouts off-main after on-main: '$out' $(cat "$W/err")";; esac
+out=$(lrun "$W/pl" 300 "0:cat="; cat "$LW/run/carplay.session")
+case "$out" in *"sir 1 areas 3"*"gen builtin fallback -"*) ok "layouts: an empty catalogue: the built-ins alone, in place of one not read";;
+    *) bad "layouts empty catalogue: '$out' $(cat "$W/err")";; esac
+out=$(lrun "$W/pl" 300 "100:req=select 3 5"; echo; cat "$LW/run/carplay.active")
+case "$out" in *"uva 0 "*"active 3 5 -1") ok "layouts: an index not declared: nothing called, -1";; *) bad "layouts bad index: '$out' $(cat "$W/err")";; esac
+
+out=$(lrun "$W/pl" 500 "100:ev=i" "200:ev=s" "300:ev=v" "350:ev=o")
+case "$out" in *"view view 1920 720 0 0") ok "layouts: fnVideoSetViewArea sends the cluster's rect to the view socket, another display's nothing";;
+    *) bad "layouts view: '$out' $(cat "$W/err")";; esac
+
+out=$(LNOKEY=1 lrun "$W/pl" 500 "100:ev=i" "150:ev=f" "300:ev=i" "350:ev=f")
+case "$out" in *"sir 2 areas 1 px 1088x480"*) grep -q 'refused the built-in layouts: carplay.s one area' "$W/err" \
+    && ok "layouts: sessions ending with no cluster picture: the built-ins refused, carplay's one area" || bad "layouts builtins refusal stderr: $(cat "$W/err")";;
+    *) bad "layouts builtins refusal: '$out' $(cat "$W/err")";; esac
+out=$(lrun "$W/pl" 500 "0:cat=$CAT" "100:ev=i" "150:ev=f" "300:ev=i" "350:ev=f")
+echo "$out" | grep -q 'sir 3 areas 2 px 1920x720' && grep -q '^gen builtin fallback 0123456789abcdef$' "$LW/run/carplay.session" \
+    && ok "layouts: two failed connections with the catalogue and phone area fall back to the map and panel together" || bad "layouts combined refusal: '$out' $(cat "$W/err")"
+out=$(lrun "$W/pl" 900 "0:cat=$CAT" "100:ev=i" "150:ev=f" "300:ev=i" "350:ev=f" "500:ev=i" "550:ev=f" "700:ev=i" "750:ev=f")
+case "$out" in *"sir 4 areas 1 px 1088x480"*) grep -q 'refused the catalogue 0123456789abcdef: the built-in layouts' "$W/err" \
+    && grep -q 'refused the built-in layouts: carplay.s one area' "$W/err" \
+    && ok "layouts: the catalogue refused, then the built-ins too: the built-ins, then carplay's one area" || bad "layouts refusal stderr: $(cat "$W/err")";;
+    *) bad "layouts refusal: '$out' $(cat "$W/err")";; esac
+out=$(lrun "$W/pl" 700 "0:cat=$CAT" "100:ev=i" "150:ev=f" "200:ev=i" "220:ev=s" "240:ev=v" "250:ev=f" "300:ev=i" "350:ev=f")
+case "$out" in *"sir 2 areas 5 px 1920x720"*) ! grep -q 'refused the catalogue' "$W/err" \
+    && ok "layouts: a session with a cluster picture between two short ones: no refusal" || bad "layouts refusal reset stderr: $(cat "$W/err")";;
+    *) bad "layouts refusal reset: '$out' $(cat "$W/err")";; esac
+out=$(lrun "$W/pl" 700 "0:cat=$CAT" "100:ev=i" "150:ev=f" "300:ev=i" "350:ev=f" "500:cat=$CAT2")
+case "$out" in *"sir 4 areas 3 px 1920x720"*"[960x720+0+0 safe 400x600+280+60]"*) ok "layouts: a refused catalogue left out until it changes";;
+    *) bad "layouts refused then changed: '$out' $(cat "$W/err")";; esac
+out=$(lrun "$W/pl" 600 "100:ev=i" "150:ev=s" "200:ev=v" "300:ev=f" "400:ev=i" "450:ev=s" "460:ev=v" "500:ev=f")
+case "$out" in *"sir 1 areas 3"*) ! grep -q 'no cluster picture' "$W/err" && ok "layouts: sessions with a cluster picture: no refusal, nothing declared again" || bad "layouts good sessions: $(cat "$W/err")";;
+    *) bad "layouts good sessions: '$out' $(cat "$W/err")";; esac
+out=$(lrun "$W/pl" 600 "100:ev=i" "150:ev=s" "200:cat=$CAT" "400:ev=f")
+case "$out" in *"sir 2 areas 5"*) ok "layouts: a catalogue written during a session declared when it ends";; *) bad "layouts during session: '$out' $(cat "$W/err")";; esac
+
+out=$(lrun "$W/pl" 1200 "100:ev=i" "200:cat=$CAT" "300:ev=F")
+case "$out" in *"sir 2 areas 5"*) grep -q 'Cinemo is busy with a session (0xd): the areas again in 250 ms' "$W/err" \
+    && ok "layouts: a session ending before it started, Cinemo still busy (0xd) at its end: the areas again a moment later" || bad "layouts busy stderr: $(cat "$W/err")";;
+    *) bad "layouts busy: '$out' $(cat "$W/err")";; esac
+out=$(export WOC_TEST_LAY=nouva; lrun "$W/pl" 300)
+case "$out" in "ret 0 cb 0 0 0 sir 1 areas 1 px 1088x480"*) grep -q 'layouts: off: carplay.s ICinemoCarPlay does not check (not one slot each for SetInitialInfoResponse' "$W/err" \
+    && grep -q 'keyframe: on:' "$W/err" && grep -q '^off carplay' "$LW/run/carplay.session" \
+    && ok "layouts: no UpdateViewArea slot: off, said, the keyframe request on" || bad "layouts nouva stderr: $(cat "$W/err" "$LW/run/carplay.session")";;
+    *) bad "layouts nouva: '$out' $(cat "$W/err")";; esac
+lplan "$W/plx" 0000000000000000000000000000000000000000
+out=$(lrun "$W/plx" 300)
+case "$out" in "ret 0 cb 0 0 0 sir 1 areas 1 px 1088x480"*) grep -q 'layouts: off: libNmeCarPlay is not the build the plan was made for' "$W/err" \
+    && ok "layouts: another library build: off, said, carplay's info untouched" || bad "layouts build: $(cat "$W/err")";;
+    *) bad "layouts other build: '$out' $(cat "$W/err")";; esac
+out=$(export WOC_TEST_LAY=other; lrun "$W/pl" 300)
+case "$out" in "ret 0 cb 0 0 0 sir 1 areas 1 px 1088x480"*) grep -q 'layouts: off: carplay.s ICinemoCarPlay does not check' "$W/err" \
+    && ok "layouts: another class: off, said" || bad "layouts class: $(cat "$W/err")";;
+    *) bad "layouts other class: '$out' $(cat "$W/err")";; esac
+{ head -3 "$W/pl"; sed -n 4p "$W/pl" | sed 's/ 8a 3d / 8b 3d /'; echo "end 1"; } > "$W/plg"
+out=$(lrun "$W/plg" 300)
+case "$out" in "ret 0 cb 0 0 0 sir 1 areas 1 px 1088x480"*) grep -q 'of carplay.s 2 displays have the plan.s geometry' "$W/err" \
+    && ok "layouts: no display with the plan's geometry: carplay's info untouched, said" || bad "layouts geometry: $(cat "$W/err")";;
+    *) bad "layouts geometry: '$out' $(cat "$W/err")";; esac
+{ head -3 "$W/pl"; sed -n 4p "$W/pl" | sed 's/ 70 28 / 71 28 /'; echo "end 1"; } > "$W/plb"
+out=$(lrun "$W/plb" 300)
+[ "$(echo "$out" | head -1 | cut -c1-30)" = "ret 0 cb 0 0 0 sir 1 areas 1 p" ] && grep -q 'bad cp-layouts line' "$W/err" \
+    && ok "layouts: a line out of range refuses the plan" || bad "layouts bad line: '$out' $(cat "$W/err")"
+for c in "Acme/x 1632 720 1000 560 316 80" "-acme/x 1632 720 1000 560 316 80" "ooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo/x 1632 720 1000 560 316 80" "acme/x 1634 720 1000 560 316 80"; do
+    out=$(lrun "$W/pl" 300 "0:cat=woclayouts 1\ngen 0123456789abcdef\nlayout $c\nend\n")
+    case "$out" in *"sir 1 areas 3"*) ok "layouts: a catalogue layout '$c' refused: the built-ins alone";; *) bad "layouts id/width '$c': '$out' $(cat "$W/err")";; esac
 done
+out=$(lrun "$W/pl" 300 "0:cat=woclayouts 1\ngen 0123456789abcdef\nlayout oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo/x-1 1632 720 1000 560 316 80\nend\n")
+case "$out" in *"sir 2 areas 4"*) ok "layouts: a 64-character owner taken";; *) bad "layouts 64-character owner: '$out' $(cat "$W/err")";; esac
+out=$(lrun "$W/pl" 300 "0:cat=woclayouts 1\ngen 0123456789abcdef\nlayout acme/x 63 720 8 16 0 0\nend\n"; cat "$LW/run/carplay.session")
+case "$out" in *"sir 1 areas 3"*"gen builtin fallback 0123456789abcdef"*) grep -q 'not a layout: the built-in layouts alone' "$W/err" && ok "layouts: a catalogue that does not check: the built-ins alone, the session file says in place of which" || bad "layouts bad cat: $(cat "$W/err")";;
+    *) bad "layouts bad catalogue: '$out' $(cat "$W/err")";; esac
 
-# A session running: the update waits for its end, and the session ends
-# when it took another geometry.
-cdef "$CMS"; cwide "$W/cp/wide"
-out=$(crun "$W/pc" connect phone-1 possible 0 put "$W/cp/wide" loop 400 print byes idle print)
-[ "$out" = "start 0 hooked
-$DEFI kept 1 refused 0 pending 1
-byes 1 phone-1 null
-$WIDEI kept 2 refused 0 pending 0" ] && grep -q 'the session running ended with Disconnect("phone-1")' "$W/err" \
-    && ok "CarPlay: a new geometry while a session runs: pending, the session ended with Disconnect(its service, NULL); carplay's end of it sets the info up again" \
-    || bad "cp session: '$out' $(cat "$W/err")"
-cwide "$CMS"; cwide "$W/cp/wide" 5
-out=$(crun "$W/pc" connect phone-1 possible 0 put "$W/cp/wide" loop 400 print byes)
-[ "$(echo "$out" | sed -n 2,3p)" = "$WIDEI kept 1 refused 0 pending 0
-byes 0 - null" ] && ok "CarPlay: a session that took the file's geometry is not ended" || bad "cp session same: '$out' $(cat "$W/err")"
-cdef "$CMS"; cwide "$W/cp/wide"
-out=$(crun "$W/pc" possible 0 put "$W/cp/wide" loop 400 print byes)
-[ "$(echo "$out" | sed -n 2,3p)" = "$DEFI kept 1 refused 0 pending 1
-byes 0 - null" ] && grep -q "the phone's service is not known" "$W/err" && ok "CarPlay: a session with no service known: pending, nothing ended, said" || bad "cp no service: '$out' $(cat "$W/err")"
-
-# A session initialising refuses the info (0xd): the update stays pending
-# and is looked at again.
-cdef "$CMS"; cwide "$W/cp/wide"
-out=$(crun "$W/pc" state 1 put "$W/cp/wide" loop 300 print state 0 loop 1000 print byes)
-[ "$out" = "start 0 hooked
-$DEFI kept 1 refused 1 pending 1
-$WIDEI kept 2 refused 1 pending 0
-byes 0 - null" ] && grep -q 'a session is initialising (SetInitialInfoResponse 0xd): the update is pending, looked at again' "$W/err" \
-    && ok "CarPlay: refused while a session initialises: pending again, handed over on a later look" || bad "cp busy: '$out' $(cat "$W/err")"
-cdef "$CMS"; cwide "$W/cp/wide"
-out=$(crun "$W/pc" connect phone-2 state 1 put "$W/cp/wide" loop 300 state 2 possible 0 loop 1000 print byes idle print)
-[ "$(echo "$out" | sed -n 2,4p)" = "$DEFI kept 1 refused 1 pending 1
-byes 1 phone-2 null
-$WIDEI kept 2 refused 1 pending 0" ] && ok "CarPlay: refused, then the session started with the old geometry: it is ended; its end sets the info up" \
-    || bad "cp busy then session: '$out' $(cat "$W/err")"
-# A connection coming up may have read the info before: looked at until it runs.
-cdef "$CMS"; cwide "$W/cp/wide"
-out=$(crun "$W/pc" connect phone-3 put "$W/cp/wide" loop 300 possible 0 loop 1000 print byes)
-[ "$(echo "$out" | sed -n 2,3p)" = "$WIDEI kept 2 refused 0 pending 0
-byes 1 phone-3 null" ] && ok "CarPlay: set up again while a connection came up: the session it started is ended" || bad "cp connecting: '$out' $(cat "$W/err")"
-
-# What does not check is left as it is.
-cstock() {   # cstock <name> <plan> <stderr pattern|-> <kept> [VAR=value]: nothing set up again, nothing ended
-    n=$1 p=$2 e=$3 k=$4; shift 4
-    cdef "$CMS"; cwide "$W/cp/wide"
-    out=$(env "$@" sh -c ': > "$0"; WOC_PATCH_PLAN=$1 WOC_PATCH_RESULT=$0 LD_PRELOAD=$2 "$3" "$4" connect phone-1 put "$5" loop 400 possible 0 loop 300 print byes 2> "$6"' \
-        "$W/result" "$p" "$LIB" "$CPS" "$CMS" "$W/cp/wide" "$W/err")
-    [ "$(echo "$out" | sed -n 2,3p)" = "$k kept 1 refused 0 pending 0
-byes 0 - null" ] && ! grep -q 'off the main thread' "$W/err" && { [ "$e" = - ] || grep -q "$e" "$W/err"; } \
-        && ok "CarPlay: $n: nothing set up again, nothing ended" || bad "cp $n: '$out' $(cat "$W/err")"
+# Android Auto's cluster map layouts: aapd's ICinemoAndroidAuto and its
+# listeners hooked against the Cinemo stand-in (aal_cinemo.c: its display,
+# and the phone answering each change), the request watched from the glib
+# stand-in's main loop, aal.c playing aapd. The line's facts: the stand-in
+# library's build-id and slots, aal.c's listeners' vtables.
+AAL=$D/aal AW=$W/aal
+LID=$(readelf -n "$D/libaalcinemo.so" | sed -n 's/.*Build ID: *\([0-9a-f]*\).*/\1/p')
+set -- $("$AAL" dump); ACORE=$2 AVIDEO=$4
+aplan() {   # aplan <file> [<core vtable>] [<library build-id>]
+    { echo "wocplan 1"; echo "build-id $(readelf -n "$AAL" | sed -n 's/.*Build ID: *\([0-9a-f]*\).*/\1/p')"
+      echo "edit header 0 7f454c46 7f454c46"
+      echo "aa-layouts $AW/catalogue $AW/run $AW/view.sock ${3:-$LID} 780 438 0 0 500 234 150 54 250 1b0 0 0 500 234 6 12 1 f 10 11 1 ${2:-$ACORE} 5 $AVIDEO 4 5"
+      echo "end 1"; } > "$1"
 }
-cstock "the main loop on another thread" "$W/pc" 'not carplay.s main thread' "$DEFI" WOC_TEST_LOOP=thread
-cpplan "$W/pcn"
-cstock "a plan without the cp-size line" "$W/pcn" - "$DEFI"
-grep -q 'map size' "$W/err" && bad "cp no line: said '$(cat "$W/err")'" || ok "CarPlay: a plan without the cp-size line says nothing of it"
-cpplan "$W/pcb" "$(cpline 0000000000000000000000000000000000000000)"
-cstock "another build of the library" "$W/pcb" 'not of the library build the plan was made for' "$DEFI"
-cstock "an object of another class" "$W/pc" 'its class is not CinemoCarPlay' "$DEFI" WOC_TEST_CP=other
-cstock "an Application of another class" "$W/pc" 'not a carplay::Application' "$DEFI" WOC_TEST_APP=other
-cpplan "$W/pct" "$(cpline "" "${TAILV% *} 488b442408644833042528000001")"
-cstock "a builder's tail that is not the plan's" "$W/pct" "off: the IC_HIGH builder's tail is not the plan's" "$DEFI"
-rb=${RECONFV#* }
-cpplan "$W/pcr" "$(cpline "" "" "${RECONFV% *} cc${rb#??}")"
-cstock "a reconfigureIfPossible that is not the plan's" "$W/pcr" "off: reconfigureIfPossible is not the plan's" "$DEFI"
-STOCKI="info 1920x900 234x110 612x526+514+192"   # the builder's own geometry: no plan applied
-cpplan "$W/pcu" "$(cpline)"; sed -i 's/^edit res-px \([0-9a-f]*\) [0-9a-f]* /edit res-px \1 0000000000000000 /' "$W/pcu"
-cstock "the plan's edits not applied" "$W/pcu" 'not applied' "$STOCKI"
-cpplan "$W/pco" "$(cpline)"; sed -i "s/^build-id .*/build-id $(buildid "$BIN")/" "$W/pco"
-cstock "another program's plan" "$W/pco" - "$STOCKI"
-cstock "no plan" "$W/none" - "$STOCKI"
-CODE="$TAILV $RECONFV $GETV $SETV"
-cbad() {   # cbad <what> <line>: a plan with that line refused whole
-    cpplan "$W/pcl" "$2"
-    cstock "a bad cp-size line ($1)" "$W/pcl" 'bad cp-size line' "$STOCKI"
+aplan "$W/pa"
+arun() {   # arun <plan> <aal.c's args>
+    p=$1; shift
+    : > "$W/result"
+    WOC_TEST_RUN=$AW/run WOC_TEST_VIEW=$AW/view.sock WOC_TEST_REG="0 516 0 640 84 48 336 352" \
+        WOC_PATCH_PLAN=$p WOC_PATCH_RESULT=$W/result LD_PRELOAD=$LIB "$AAL" "$@" 2> "$W/err"
 }
-cbad "a relative file" "cp-size map-size $cplib 22 26 27 d $CODE 20 20 108 190"
-cbad "a folder" "cp-size $CMS/ $cplib 22 26 27 d $CODE 20 20 108 190"
-cbad "a build-id not hex" "cp-size $CMS xyz 22 26 27 d $CODE 20 20 108 190"
-cbad "two slots the same" "cp-size $CMS $cplib 22 22 27 d $CODE 20 20 108 190"
-cbad "a slot past 255" "cp-size $CMS $cplib 256 26 27 d $CODE 20 20 108 190"
-cbad "a busy code of 0" "cp-size $CMS $cplib 22 26 27 0 $CODE 20 20 108 190"
-cbad "a tail of 6 bytes" "cp-size $CMS $cplib 22 26 27 d ${TAILV% *} 488b44240864 $RECONFV $GETV $SETV 20 20 108 190"
-cbad "a pointer not 8-aligned" "cp-size $CMS $cplib 22 26 27 d $CODE 24 20 108 190"
-cbad "a field missing" "cp-size $CMS $cplib 22 26 27 d $CODE 20 20 108"
-cbad "a field too many" "cp-size $CMS $cplib 22 26 27 d $CODE 20 20 108 190 1"
-cpplan "$W/pc2" "$(cpline)" "$(cpline)"
-cstock "two cp-size lines" "$W/pc2" 'more than one cp-size line' "$STOCKI"
+areset() { rm -rf "$AW"; mkdir -p "$AW/run"; }
+MAP='0 516 0 640 -> 0
+SetContentInsets() 84 48 336 352 -> 0
+SetStableContentInsets() 84 48 336 352 -> 0'
+PANEL='0 360 0 0 -> 0
+SetContentInsets() 0 0 0 0 -> 0
+SetStableContentInsets() 0 0 0 0 -> 0'
+areset
+out=$(arun "$W/pa" 1600 "100:ready" "300:req=select 2 1" "900:req=select 3 0")
+[ "$out" = "SetMargins() $PANEL
+SetMargins() $MAP
+notice view 1280 564 0 0
+notice view 1920 720 0 0
+notice view 1280 564 0 0
+listener end 0 ready 1 ui 6
+inside 0
+releases 2" ] && ok "aa layouts: woc/map noticed at the session's start; a select sends the area's margins and insets on the main loop, each answer's area noticed, aapd's listeners still called" \
+    || bad "aa layouts switch: '$out' $(cat "$W/err")"
+[ "$(grep -v '^pid ' "$AW/run/aa.session")" = "woclayoutsession 1
+stream 1920 1080
+gen builtin
+area 0 1280 564 0 0 592 432 336 84 woc/map
+area 1 1920 720 0 0 1920 720 0 0 woc/panel
+end" ] && [ "$(sed -n 2p "$AW/run/aa.session" | grep -c '^pid [1-9][0-9]*$')" = 1 ] && [ "$(cat "$AW/run/aa.active")" = "active 3 0 0" ] \
+    && ok "aa layouts: the session file has aapd's pid, the stream and the built-ins; the result of each select" \
+    || bad "aa layouts session: $(cat "$AW/run/aa.session" "$AW/run/aa.active")"
+grep -q "aa layouts: aapd's ICinemoAndroidAuto hooked: SetCallbacks slot 6, GetDisplay slot 18" "$W/err" && grep -q "aa layouts: aapd's core and video listeners hooked" "$W/err" && grep -q 'aa layouts: on, watching' "$W/err" && grep -q 'session: 2 areas (catalogue builtin)' "$W/err" && ok "aa layouts: stderr says it is on and each session's areas" \
+    || bad "aa layouts stderr: $(cat "$W/err")"
+areset
+out=$(arun "$W/pa" 1700 "100:ready" "300:req=select 2 1" "700:end" "900:ready" "1000:req=select 2 1" "1100:req=select 3 1")
+[ "$out" = "SetMargins() $PANEL
+SetMargins() $PANEL
+notice view 1280 564 0 0
+notice view 1920 720 0 0
+notice view 1280 564 0 0
+notice view 1920 720 0 0
+listener end 1 ready 2 ui 6
+inside 0
+releases 2" ] && ok "aa layouts: a reconnect starts at woc/map, noticed; the render's next select sends its area again" \
+    || bad "aa layouts reconnect: '$out' $(cat "$W/err")"
+areset
+out=$(arun "$W/pa" 900 "100:ready" "200:end" "400:req=select 5 1" "700:ready")
+[ "$(cat "$AW/run/aa.active")" = "active 5 1 13" ] && ! echo "$out" | grep -q Set \
+    && ok "aa layouts: a select with no session: 0xd, and not taken by the next session (its areas may differ)" || bad "aa layouts 0xd: '$out' $(cat "$AW/run/aa.active" "$W/err")"
+# the session's end and a select ready at once, read in either order
+for order in first last; do
+    areset
+    out=$(if [ $order = last ]; then export WOC_TEST_LOOP_LAST_FIRST=1; fi; arun "$W/pa" 700 "100:ready" "300:end;req=select 5 1")
+    [ "$(cat "$AW/run/aa.active")" = "active 5 1 13" ] && ! echo "$out" | grep -q -- '-> 0$' \
+        && ok "aa layouts: a select right after the session ended ($order registered first): 0xd" \
+        || bad "aa layouts select after end ($order): '$out' $(cat "$AW/run/aa.active" "$W/err")"
+done
+areset
+out=$(export WOC_TEST_AAL=busy; arun "$W/pa" 900 "100:ready" "300:req=select 2 1" "600:req=select 3 1")
+[ "$(echo "$out" | grep -c Set)" = 1 ] && echo "$out" | head -1 | grep -qx 'SetMargins() 0 360 0 0 -> 13' && [ "$(cat "$AW/run/aa.active")" = "active 3 1 13" ] && grep -q 'request 2: area 1: not sent, 0xd' "$W/err" \
+    && ok "aa layouts: the setters' 0xd: said, the session taken as over, nothing in flight" || bad "aa layouts setter 0xd: '$out' $(cat "$AW/run/aa.active" "$W/err")"
+areset
+out=$(arun "$W/pa" 600 "100:ready" "300:req=select 2 7")
+[ "$(cat "$AW/run/aa.active")" = "active 2 7 -1" ] && ! echo "$out" | grep -q Set && ok "aa layouts: a select of no area: -1, nothing sent" || bad "aa layouts no area: '$out'"
+areset
+out=$(export WOC_TEST_AAL=silent; arun "$W/pa" 4200 "100:ready" "300:req=select 2 1" "3700:req=select 3 1")
+[ "$out" = "SetMargins() $PANEL
+SetMargins() $MAP
+notice view 1280 564 0 0
+listener end 0 ready 1 ui 0
+inside 0
+releases 2" ] && [ "$(cat "$AW/run/aa.active")" = "active 3 1 -2" ] && grep -q 'did not take area 1 (no answer)' "$W/err" \
+    && ok "aa layouts: a phone that does not answer: woc/map's sent back once, no other area for the session" || bad "aa layouts silent: '$out' $(cat "$W/err")"
+areset
+out=$(export WOC_TEST_AAL=other; arun "$W/pa" 1200 "100:ready" "300:req=select 2 1")
+[ "$out" = "SetMargins() $PANEL
+SetMargins() $MAP
+notice view 1280 564 0 0
+listener end 0 ready 1 ui 6
+inside 0
+releases 2" ] && grep -q 'did not take area 1 (its answer has other margins or insets)' "$W/err" \
+    && ok "aa layouts: a phone answering with other margins: woc/map's sent back, nothing noticed" || bad "aa layouts other: '$out' $(cat "$W/err")"
+areset
+printf 'woclayouts 1\ngen 0123456789abcdef\nlayout a.app/wide 1632 720 1000 560 316 80\nend\n' > "$AW/catalogue"
+out=$(export WOC_TEST_AAL=fewer; arun "$W/pa" 3800 "100:ready" "300:req=select 2 2")
+[ "$(echo "$out" | grep -c '^Set')" = 3 ] && [ "$(cat "$AW/run/aa.active")" = "active 2 2 0" ] && ! grep -q 'did not take' "$W/err" \
+    && ok "aa layouts: a phone answering fewer times than asked, at the area's margins and insets: taken, not refused" || bad "aa layouts fewer: '$out' $(cat "$AW/run/aa.active" "$W/err")"
+areset
+out=$(export WOC_TEST_AAL=stable; arun "$W/pa" 1200 "100:ready" "300:req=select 2 1")
+[ "$(echo "$out" | grep -c 'SetStableContentInsets')" = 1 ] && [ "$(cat "$AW/run/aa.active")" = "active 2 1 0" ] \
+    && ok "aa layouts: a phone rounding the stable insets: the area taken, nothing sent again" || bad "aa layouts stable: '$out' $(cat "$W/err")"
+areset
+out=$(export WOC_TEST_AAL=other; arun "$W/pa" 1300 "100:ready" "200:req=select 2 1" "400:end" "500:ready" "600:req=select 3 1" "800:end" "900:ready")
+[ "$(grep -v '^pid ' "$AW/run/aa.session")" = "woclayoutsession 1
+stream 1920 1080
+off the phone refused a layout in two sessions
+end" ] && ok "aa layouts: refused in two sessions: off, the session file says so" || bad "aa layouts refused off: $(cat "$AW/run/aa.session" "$W/err")"
+areset
+printf 'woclayouts 1\ngen 0123456789abcdef\nlayout a.app/wide 1634 720 1000 560 316 80\nend\n' > "$AW/catalogue"
+out=$(arun "$W/pa" 400 "100:ready")
+grep -q '^gen builtin fallback 0123456789abcdef$' "$AW/run/aa.session" && grep -q '^area 1 1920 720 0 0 1920 720 0 0 woc/panel$' "$AW/run/aa.session" \
+    && ok "aa layouts: a catalogue that does not check (carplay's rules): the built-ins, the session file says in place of which" || bad "aa layouts bad catalogue: $(cat "$AW/run/aa.session" "$W/err")"
+areset
+printf 'woclayouts 1\ngen 0123456789abcdef\nlayout a.app/crop 1280 564 592 432 336 84\nend\n' > "$AW/catalogue"
+sed 's/ 0 0 500 234 6 12 / 0 0 400 234 6 12 /' "$W/pa" > "$W/pac"   # woc/map's crop 1024x564 of its 1280x564 UI
+out=$(arun "$W/pac" 400 "100:ready")
+! grep -q 'a.app/crop' "$AW/run/aa.session" && grep -q 'an area of woc/map.s margins with another picture' "$W/err" \
+    && ok "aa layouts: a layout of woc/map's margins and insets but another rect: left out" || bad "aa layouts map alias: $(cat "$AW/run/aa.session" "$W/err")"
+areset
+printf 'woclayouts 1\ngen 0123456789abcdef\nlayout a.app/wide 1632 720 1000 560 316 80\nlayout a.app/full 1920 720 1920 720 0 0\nend\n' > "$AW/catalogue"
+out=$(arun "$W/pa" 900 "100:ready" "300:req=select 2 2")
+[ "$out" = "SetMargins() 0 360 0 288 -> 0
+SetContentInsets() 80 80 316 316 -> 0
+SetStableContentInsets() 80 80 316 316 -> 0
+notice view 1280 564 0 0
+notice view 1632 720 0 0
+listener end 0 ready 1 ui 3
+inside 0
+releases 1" ] && grep -q '^area 1 1920 720 0 0 1920 720 0 0 woc/panel,a.app/full$' "$AW/run/aa.session" && grep -q '^gen 0123456789abcdef$' "$AW/run/aa.session" \
+    && ok "aa layouts: the catalogue's layouts: one geometry shares an area, a layout's margins and insets" || bad "aa layouts catalogue: '$out' $(cat "$AW/run/aa.session" "$W/err")"
+areset
+out=$(arun "$W/pa" 1500 "100:ready" "300:req=select 2 1" "600:phone=0 516 0 640 84 48 336 352" "900:req=select 3 1")
+[ "$(echo "$out" | grep -c 'SetMargins() 0 360 0 0 -> 0')" = 2 ] && echo "$out" | grep -q '^notice view 1280 564 0 0$' && [ "$(cat "$AW/run/aa.active")" = "active 3 1 0" ] \
+    && ok "aa layouts: the phone leaving the area it took on its own: noticed, and the area sent again when asked" || bad "aa layouts unsolicited: '$out' $(cat "$W/err")"
+# the request and the phone's answer ready at once, read in either order
+for order in first last; do
+    areset
+    out=$(if [ $order = last ]; then export WOC_TEST_LOOP_LAST_FIRST=1; fi; arun "$W/pa" 1500 "100:ready" "300:req=select 2 1" "600:phone=0 516 0 640 84 48 336 352;req=select 3 1")
+    [ "$(echo "$out" | grep -c 'SetMargins() 0 360 0 0 -> 0')" = 2 ] && [ "$(cat "$AW/run/aa.active")" = "active 3 1 0" ] \
+        && ok "aa layouts: the phone leaving the area it took, a select of that area at once ($order registered first): the area sent again" \
+        || bad "aa layouts unsolicited race ($order): '$out' $(cat "$AW/run/aa.active" "$W/err")"
+done
+for c in empty big; do
+    areset
+    if [ $c = empty ]; then : > "$AW/catalogue"; else head -c 1100000 /dev/zero | tr '\0' 'x' > "$AW/catalogue"; fi
+    out=$(arun "$W/pa" 400 "100:ready")
+    grep -q '^gen builtin fallback -$' "$AW/run/aa.session" && grep -q '^area 1 1920 720 0 0 1920 720 0 0 woc/panel$' "$AW/run/aa.session" \
+        && ok "aa layouts: an $c catalogue: the built-ins, in place of one not read" || bad "aa layouts $c catalogue: $(cat "$AW/run/aa.session" "$W/err")"
+done
+rm -rf "$AW"; mkdir -p "$AW"
+out=$(arun "$W/pa" 600 "100:ready" "300:req=select 2 1")
+! echo "$out" | grep -q Set && [ "$(grep -c 'aa layouts: off: .*/run cannot be watched' "$W/err")" -eq 1 ] \
+    && [ "$(grep -c 'aa.session cannot be written' "$W/err")" -eq 1 ] \
+    && ok "aa layouts: no run folder: said once, the stream left at woc/map" || bad "aa layouts no folder: '$out' $(cat "$W/err")"
+areset
+out=$(export QT_NO_GLIB=1; arun "$W/pa" 300)
+[ "$(grep -v '^pid ' "$AW/run/aa.session" 2>&1)" = "woclayoutsession 1
+stream 1920 1080
+off QT_NO_GLIB is set: aapd's Qt runs no glib main loop
+end" ] && ok "aa layouts: off at aapd's start: the session file says so" || bad "aa layouts init off: $(cat "$AW/run/aa.session" "$W/err" 2>&1)"
+areset
+aplan "$W/pab" 10
+out=$(arun "$W/pab" 600 "100:ready" "300:req=select 2 1")
+[ "$out" = "listener end 0 ready 1 ui 0
+inside 0
+releases 0" ] && grep -q "off: aapd's listeners are not the vtables the plan names" "$W/err" \
+    && grep -q "^off aapd's listeners are not the vtables the plan names$" "$AW/run/aa.session" \
+    && ok "aa layouts: listeners that are not the plan's: off, the session file says so, aapd's own still called" || bad "aa layouts listeners: '$out' $(cat "$W/err" "$AW/run/aa.session")"
+areset
+aplan "$W/pal" "" 0000000000000000000000000000000000000000
+out=$(arun "$W/pal" 600 "100:ready" "300:req=select 2 1")
+[ "$out" = "listener end 0 ready 1 ui 0
+inside 0
+releases 0" ] && grep -q 'off: its vtable is not in the library build the plan was made for' "$W/err" \
+    && ok "aa layouts: another library build: off, its vtable left" || bad "aa layouts build: '$out' $(cat "$W/err")"
+areset
+out=$(WOC_TEST_RUN=$AW/run WOC_TEST_VIEW=$AW/view.sock WOC_TEST_REG="0 516 0 640 84 48 336 352" LD_PRELOAD=$LIB "$AAL" 600 "100:ready" "300:req=select 2 1" 2>&1)
+[ "$out" = "listener end 0 ready 1 ui 0
+inside 0
+releases 0" ] && ok "aa layouts: no plan: nothing, silent" || bad "aa layouts unarmed: '$out'"
 
 # Only the linker's own symbols (_init, _fini, the section bounds), the
-# open functions the redirects take, setsockopt, and the four the hooks take.
+# open functions the redirects take, setsockopt, the two the guidance hooks
+# take, CinemoCreateCarPlay (the keyframe request's, the CarPlay layouts' and
+# the cluster view's hooks) and CinemoCreateAndroidAuto (the Android Auto
+# layouts').
 OPENS='open|open64|openat|openat64|__open_2|__open64_2|__openat_2|__openat64_2|fopen|fopen64|freopen|freopen64'
 SOCKS='setsockopt'
-HOOKS='CinemoCreateIAP|CinemoCreateAndroidAuto|CinemoCreateCarPlay|_ZN10vsomeip_v316application_impl4sendESt10shared_ptrINS_7messageEE'
+HOOKS='CinemoCreateIAP|CinemoCreateCarPlay|CinemoCreateAndroidAuto|_ZN10vsomeip_v316application_impl4sendESt10shared_ptrINS_7messageEE'
 nm -D --defined-only "$LIB" | grep -v -E " (__bss_start|_edata|_end|_init|_fini|$OPENS|$SOCKS|$HOOKS)\$" | grep -q . && bad "exports: $(nm -D --defined-only "$LIB")" || ok "exports the open functions, setsockopt and the hooks only"
 [ "$(nm -D --defined-only "$LIB" | grep -c -E " T ($HOOKS)\$")" -eq 4 ] && ok "exports the four hooks" || bad "hooks: $(nm -D --defined-only "$LIB")"
 [ "$(nm -D --defined-only "$LIB" | grep -c -E " T ($SOCKS)\$")" -eq 1 ] && ok "exports setsockopt" || bad "setsockopt: $(nm -D --defined-only "$LIB")"

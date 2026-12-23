@@ -13,11 +13,12 @@
  * before the decode thread's 500 ms wait for a packet. picture_fps 0: every
  * frame gets a picture. Unseen (kUnseenFps): a frame decoded within the
  * second after a picture has none, and gets it at once when the rate goes
- * back to every frame. The map size file (map_size_file.h): the crop each
- * sequence takes, read again at its SPS, never during it.
+ * back to every frame. Layouts (set_layout): from the access unit the
+ * switch rule picks, a frame arriving before the notice keeping the layout
+ * before, an IDR after it or a frame arriving an interval after it taking
+ * the new one, each frame at its layout's size.
  *
- * Linux only: the producer's pipes are pipe2's. Run from the tool's
- * directory: it reads test/data. */
+ * Linux only: the producer's pipes are pipe2's. */
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netinet/in.h>
@@ -30,8 +31,6 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
-#include <fstream>
-#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -39,12 +38,12 @@
 #include "fake_msdk.h"
 #include "video_producer.h"
 
-/* The IAS AVB bridge, which the unit's library provides: never joined here
- * (avb_stream empty). */
+static int joins, leaves;
+static bool bus_up;
 extern "C" {
-void *ias_avbbridge_create_receiver(const char *, const char *) { return nullptr; }
-int ias_avbbridge_register_H264_cb(void *, void (*)(void *, const void *, void *), void *) { return -1; }
-void ias_avbbridge_destroy_receiver(void *) {}
+void *ias_avbbridge_create_receiver(const char *, const char *) { ++joins; return bus_up ? &joins : nullptr; }
+int ias_avbbridge_register_H264_cb(void *, void (*)(void *, const void *, void *), void *) { return 0; }
+void ias_avbbridge_destroy_receiver(void *) { ++leaves; }
 }
 
 using fake_msdk::access_unit;
@@ -86,6 +85,7 @@ struct Picture {
     int64_t at = 0;
     size_t bytes = 0;        /* its atlas's */
     woc::OutputPart part;    /* the part of the frame it is */
+    uint32_t w = 0, h = 0;   /* its size */
 };
 
 static Picture next_picture(VideoProducer &p, int timeout_ms)
@@ -97,7 +97,7 @@ static Picture next_picture(VideoProducer &p, int timeout_ms)
         struct pollfd pfd = {p.ready_fd(), POLLIN, 0};
         poll(&pfd, 1, (int)(end - now));
         uint64_t id = 0;
-        if (p.take(&frame, &id, &r.same, &r.part)) {
+        if (p.take(&frame, &id, &r.same, &r.part, &r.w, &r.h)) {
             r.got = true;
             r.at = now_ms();
             r.bytes = frame.size();
@@ -370,76 +370,106 @@ static void unsized()
        poll(&pfd, 1, 50) == 0 && !p.take(&frame, &id, &same));
 }
 
-static std::string read_file(const char *path)
+static woc::LayoutServe layout(const char *id, uint32_t w, uint32_t h, uint32_t ow, uint32_t oh, int64_t notice_ms,
+                               uint32_t sh = 720)
 {
-    std::ifstream f(path);
-    std::stringstream s;
-    s << f.rdbuf();
-    return s.str();
+    static uint64_t n = 0;
+    woc::LayoutServe l;
+    l.id = id;
+    l.crop.crop.seq_w = 1920;
+    l.crop.crop.seq_h = sh;
+    l.crop.crop.w = w;
+    l.crop.crop.h = h;
+    l.crop.out_w = ow;
+    l.crop.out_h = oh;
+    l.notice_ms = notice_ms;
+    l.n = ++n;
+    return l;
 }
 
-/* As patchd writes it: whole, by rename. */
-static void put_file(const std::string &path, const std::string &text)
+static void layouts()
 {
-    std::ofstream(path + ".tmp") << text;
-    rename((path + ".tmp").c_str(), path.c_str());
-}
-
-/* The map size file over UDP (map_size_file.h): without it, src_crop;
- * written during a sequence, taken at the next SPS only, with its seq and
- * owner and Android Auto's stream; cut short, src_crop again. */
-static void map_size()
-{
-    char dir[] = "/tmp/woc-map-size-XXXXXX";
-    if (!mkdtemp(dir)) {
-        ok("map size: a temporary directory", false);
-        return;
-    }
     VideoConfig c = config(0);
     c.udp_port = free_udp_port();
-    c.map_size_file = std::string(dir) + "/map-size";
-    woc::parse_source_crop("1280x720:0,0,1280,564", &c.src_crop);
-    const std::string wide = read_file("test/data/map-size-1632x720.txt");
-    {
-        VideoProducer p(c);
-        Rtp rtp(c.udp_port);
-        rtp.send("1280x720", true, 70);
-        ok("map size: the first picture", next_picture(p, 2000).content == 70);
-        woc::CropChoice ch = p.crop_choice();
-        ok("map size: no file, src_crop", !ch.from_file && woc::crop_text(ch.crop) == "1280x720:0,0,1280,564");
-        put_file(c.map_size_file, read_file("test/data/map-size-1000x480-hidden.txt"));
-        rtp.send(nullptr, false, 71);
-        ok("map size: written mid-sequence, its pictures", next_picture(p, 2000).content == 71);
-        ok("map size: not taken mid-sequence", !p.crop_choice().from_file);
-        rtp.send("1280x720", true, 72);
-        ok("map size: the next sequence's picture", next_picture(p, 2000).content == 72);
-        ch = p.crop_choice();
-        uint32_t w = 0, h = 0;
-        p.aa_stream(&w, &h);
-        ok("map size: taken at the next SPS, with its seq and owner",
-           ch.from_file && ch.file.seq == 8 && ch.file.owner == "nav.app" && ch.file.w == 1000 &&
-               woc::crop_text(ch.crop) == "1280x720:94,196,1092,524" && w == 1280 && h == 720);
-        put_file(c.map_size_file, wide);
-        rtp.send("1920x1080", true, 73);
-        ok("map size: Android Auto's 1920x1080 picture", next_picture(p, 2000).content == 73);
-        ch = p.crop_choice();
-        p.aa_stream(&w, &h);
-        ok("map size: 1632x720's", ch.from_file && ch.file.seq == 12 && woc::crop_text(ch.crop) == "1920x1080:0,0,1920,846" &&
-                                       w == 1920 && h == 1080);
-        put_file(c.map_size_file, wide.substr(0, wide.size() / 2));
-        rtp.send("1920x1080", true, 74);
-        ok("map size: a picture", next_picture(p, 2000).content == 74);
-        ch = p.crop_choice();
-        p.aa_stream(&w, &h);
-        ok("map size: cut short, src_crop again", !ch.from_file && woc::crop_text(ch.crop) == "1280x720:0,0,1280,564" &&
-                                                     w == 1280 && h == 720);
-    }
-    unlink(c.map_size_file.c_str());
-    rmdir(dir);
+    VideoProducer p(c);
+    Rtp rtp(c.udp_port);
+    p.set_layout(layout("woc/map", 1088, 480, 1088, 480, -1));
+    rtp.send("1920x720", true, 10);
+    Picture r = next_picture(p, 1000);
+    ok("layouts: woc/map's rect of the 1920x720 stream at the texture's size",
+       r.got && r.content == 10 && r.w == 1088 && r.h == 480 && r.bytes == (size_t)1088 * 720);
+    /* a notice still to come: frames arriving before it keep the map */
+    p.set_layout(layout("woc/panel", 1920, 720, 1920, 720, now_ms() + 60000));
+    rtp.send(nullptr, false, 11);
+    r = next_picture(p, 1000);
+    ok("layouts: a frame arriving before the notice keeps the layout before", r.got && r.content == 11 && r.w == 1088);
+    /* a notice an interval and more ago: the next frame takes it */
+    p.set_layout(layout("woc/panel", 1920, 720, 1920, 720, now_ms() - 100));
+    rtp.send(nullptr, false, 12);
+    r = next_picture(p, 1000);
+    ok("layouts: a frame arriving an interval after the notice takes it",
+       r.got && r.content == 12 && r.w == 1920 && r.h == 720 && r.bytes == (size_t)1920 * 1080);
+    ok("layouts: the switch by arrival described", p.layout_switch().find("woc/panel at a frame arriving") == 0);
+    /* a notice just now: an IDR right after it takes it */
+    p.set_layout(layout("woc/map", 1088, 480, 1088, 480, now_ms()));
+    rtp.send(nullptr, true, 13);
+    r = next_picture(p, 1000);
+    ok("layouts: an IDR right after the notice takes it", r.got && r.content == 13 && r.w == 1088 && r.h == 480);
+    ok("layouts: the switch at the IDR described", p.layout_switch().find("woc/map at an IDR") == 0);
+    /* none: the whole picture at the texture's size, as without layouts */
+    p.set_layout(woc::LayoutServe());
+    rtp.send(nullptr, false, 14);
+    r = next_picture(p, 1000);
+    ok("layouts: none: the whole picture at the texture's size", r.got && r.content == 14 && r.w == 1088 && r.h == 480);
+}
+
+/* CarPlay's layout and Android Auto's: the one of the stream's size served,
+ * from the first access unit of a stream of the other's size. */
+static void two_projections()
+{
+    VideoConfig c = config(0);
+    c.udp_port = free_udp_port();
+    VideoProducer p(c);
+    Rtp rtp(c.udp_port);
+    p.set_layout(layout("woc/panel", 1920, 720, 1920, 720, -1), 0);
+    p.set_layout(layout("woc/map", 1280, 564, 1088, 480, -1, 1080), 1);
+    rtp.send("1920x1080", true, 20);
+    Picture r = next_picture(p, 1000);
+    ok("projections: Android Auto's 1920x1080 stream: its woc/map at the texture's size, from its first picture",
+       r.got && r.content == 20 && r.w == 1088 && r.h == 480);
+    rtp.send("1920x720", true, 21);
+    r = next_picture(p, 1000);
+    ok("projections: CarPlay's 1920x720 stream: its layout from its first picture", r.got && r.content == 21 && r.w == 1920 && r.h == 720);
+    /* Android Auto's switch, notified: taken while its stream is the one */
+    rtp.send("1920x1080", true, 22);
+    r = next_picture(p, 1000);
+    ok("projections: back to Android Auto's", r.got && r.content == 22 && r.w == 1088);
+    p.set_layout(layout("woc/panel", 1920, 720, 1920, 720, now_ms() - 100, 1080), 1);
+    rtp.send(nullptr, false, 23);
+    r = next_picture(p, 1000);
+    ok("projections: Android Auto's panel, notified", r.got && r.content == 23 && r.w == 1920 && r.h == 720);
+    /* a 1280x720 stream (no layout of its size): as without layouts */
+    rtp.send("1280x720", true, 24);
+    r = next_picture(p, 1000);
+    ok("projections: a stream of neither's size goes whole at the texture's size", r.got && r.content == 24 && r.w == 1088 && r.h == 480);
 }
 
 int main()
 {
+    {
+        VideoConfig c = config(0);
+        c.avb_stream = "media_transport.avb_streaming.15";
+        bus_up = true;
+        VideoProducer p(c);
+        bus_up = false;
+        p.rejoin_avb();
+        ok("wake drops the old receiver even when the bus is down", joins == 2 && leaves == 1);
+        bus_up = true;
+        p.retry_sources(now_ms());
+        p.retry_sources(now_ms() + 2000);
+        ok("the receiver rejoins once the bus returns", joins == 3 && leaves == 1);
+    }
+    ok("only the two successful joins need cleanup", leaves == 2);
     off();
     parts();
     over_udp();
@@ -447,6 +477,7 @@ int main()
     unseen();
     rtp_idle_flush();
     unsized();
-    map_size();
+    layouts();
+    two_projections();
     return failures ? 1 : 0;
 }

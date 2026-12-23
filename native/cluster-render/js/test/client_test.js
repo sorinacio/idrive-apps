@@ -260,6 +260,11 @@ async function main() {
         eo.refused.some((r) => r.indexOf('host: edge_blur must be a number from 0 to 32') === 0), 2000));
     ovl.host(over, { target: 'map', x: 700, y: 160, w: 560, h: 400, src_x: 264, src_w: 560, src_h: 400, src_y: 40 });
     ok('hosted again', await until(() => hosted[hosted.length - 1] === 'map:panel:1:560', 2000));
+    let cardAt = null;
+    waze.on('host', (t, ev) => { cardAt = ev.card_x + ',' + ev.card_top + ',' + ev.card_w; });
+    ovl.host(over, { target: 'map', x: 700, y: 160, w: 560, h: 400, card_x: 980, card_top: 176, card_w: 360 });
+    ok('a scene\'s host with a place for the turn card: the other client told',
+        await until(() => cardAt === '980,176,360', 2000));
     ovl.host(over, { target: 'map', x: 1800, y: 160, w: 560, h: 400 });
     ok('a host refused: the client forgets it, the service ends it', await until(() =>
         !ovl.layers.get(over).hosts.has('map') && hosted[hosted.length - 1] === 'map:-' &&
@@ -353,6 +358,49 @@ async function main() {
     ok('layer host: hosted again after unhost: told it is live again', await until(() =>
         hosted[hosted.length - 1] === 'map:panel:1:560' && hostingThm.length > liveBefore &&
         hostingThm[hostingThm.length - 1] === 'map:live', 2000));
+    /* The host's layout: carried to every client, replaced with the host, refused when malformed. */
+    const layouts = [];
+    waze.on('host', (t, ev) => layouts.push(ev.into ? ev.layout : '-'));
+    thm.host('panel', { target: 'map', x: 700, y: 160, w: 560, h: 400, layout: 'my_app.v2/wide-1' });
+    ok('layer host: a layout: the hello says the service takes it, kept with the host, the other client told',
+        thm.hostLayout === true && thm.layerHosts.get('map').msg.layout === 'my_app.v2/wide-1' &&
+        await until(() => layouts[layouts.length - 1] === 'my_app.v2/wide-1', 2000));
+    thm.host('panel', { target: 'map', x: 700, y: 160, w: 560, h: 400, layout: 'my_app/tall' });
+    ok('layer host: another layout replaces it', await until(() => layouts[layouts.length - 1] === 'my_app/tall', 2000));
+    thm.host('panel', { target: 'map', x: 700, y: 160, w: 560, h: 400 });
+    ok('layer host: none: the event says none', !('layout' in thm.layerHosts.get('map').msg) &&
+        await until(() => layouts[layouts.length - 1] === '', 2000));
+    for (const bad of ['wide', 'My_app/wide', 'my_app/wi.de', 'my_app/', '/wide', '_app/wide', 'a/' + 'n'.repeat(33),
+        'o'.repeat(65) + '/wide']) {
+        const before = et.refused.length;
+        thm.host('panel', { target: 'map', x: 700, y: 160, w: 560, h: 400, layout: bad });
+        ok('layer host: layout ' + bad + ' refused, the host ended', await until(() => et.refused.length > before &&
+            et.refused[et.refused.length - 1].indexOf('host: layout must be <owner>/<name>') === 0 &&
+            hosted[hosted.length - 1] === 'map:-', 2000));
+    }
+    thm.host('panel', { target: 'map', x: 700, y: 160, w: 560, h: 400, layout: 'o'.repeat(64) + '/' + 'n'.repeat(32) });
+    ok('layer host: the longest layout taken', await until(() => hosted[hosted.length - 1] === 'map:panel:1:560' &&
+        layouts[layouts.length - 1] === 'o'.repeat(64) + '/' + 'n'.repeat(32), 2000));
+    thm.host('panel', { target: 'map', x: 700, y: 160, w: 560, h: 400 });
+    await until(() => layouts[layouts.length - 1] === '', 2000);
+    /* The host's place for the turn card: carried to every client, replaced with the host, refused outside its rect. */
+    const places = [];
+    waze.on('host', (t, ev) => places.push(ev.into ? [ev.card_x, ev.card_top, ev.card_w, ev.card_bottom].join() : '-'));
+    const hostAt = (card) => thm.host('panel', Object.assign({ target: 'map', x: 700, y: 160, w: 560, h: 400 }, card));
+    const place = (want) => until(() => places[places.length - 1] === want, 2000);
+    hostAt({ card_x: 980, card_top: 176, card_w: 270 });
+    ok('layer host: a place for the turn card: the hello says the service takes it, the other client told, no bottom',
+        thm.hostCard === true && !('card_bottom' in thm.layerHosts.get('map').msg) && await place('980,176,270,'));
+    hostAt({ card_x: 980, card_top: 176, card_w: 270, card_bottom: 550 });
+    ok('layer host: with one at the bottom', await place('980,176,270,550'));
+    hostAt({ card_x: 980, card_top: 176 });
+    ok('layer host: without card_w none is sent, the event has none',
+        !('card_x' in thm.layerHosts.get('map').msg) && await place(',,,'));
+    hostAt({ card_x: 800, card_top: 176, card_w: 270 });
+    ok('layer host: a place outside the rect refused, the host ended', await until(() =>
+        et.refused.some((r) => r.indexOf('host: the turn card\'s place must lie within') === 0), 2000) && await place('-'));
+    hostAt({});
+    await place(',,,');
     /* An older service (its hello without host_layers): kept, nothing sent. */
     const n = sentByThm.length;
     thm._event({ ev: 'hello', proto: 1, backend: 'id7', targets: 'map:1088x480,panel:1920x720' });
@@ -688,7 +736,7 @@ async function main() {
     rc.connect();
     const rcv = rc.canvas({ target: 'panel', w: 32, h: 32 });
     const rin = rc.effect({ target: 'panel', canvas: rcv, w: 32, h: 32, fs: 'void main(){}' });
-    const rout = rc.effect({ target: 'panel', w: 32, h: 32, fs: 'void main(){}' });
+    const rout = rc.effect({ target: 'panel', remember: true, w: 32, h: 32, fs: 'void main(){}' });
     rc.bind(rout, 'u_cv', rcv);
     const rgrid = Buffer.alloc(16 * 16, 255);
     const rfont = Font.fromGrid({ pixels: rgrid, w: 16, h: 16, cols: 2, rows: 1, chars: '12' });
@@ -701,6 +749,10 @@ async function main() {
     await sleep(100);
     hello({});
     await until(() => rc.ready, 2000);
+    rc.set(rout, { remember: false });
+    ok('remember is sent as 1 on layer and 0 on set',
+        await until(() => got.some((m) => m.op === 'set' && m.ref === rout && m.remember === 0), 2000) &&
+        got.some((m) => m.op === 'layer' && m.ref === rout && m.remember === 1));
     rc.uniform(rin, 'u_level', [0.5]);
     rc.set(rin, { x: 4 });
     const rmesh = rc.mesh({ target: 'panel', canvas: rcv, w: 32, h: 32 });
@@ -725,6 +777,8 @@ async function main() {
         got.some((m) => m.op === 'canvas' && m.ref === rcv) && got.some((m) => m.op === 'layer' && m.ref === rin &&
         m.canvas === rcv && m.x === 4) && got.some((m) => m.op === 'part' && m.ref === rmesh) &&
         got.some((m) => m.binary) && got.some((m) => m.op === 'uniform' && m.ref === rin));
+    ok('reconnect replays the latest remember option',
+        got.some((m) => m.op === 'layer' && m.ref === rout && m.remember === 0));
     const at = (pred) => got.findIndex(pred);
     ok('a service that takes text: the atlas, then the font, then the text layer with its last string taken',
         at((m) => m.op === 'asset' && m.ref === ratlas) >= 0 &&

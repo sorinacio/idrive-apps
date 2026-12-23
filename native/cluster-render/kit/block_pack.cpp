@@ -2,6 +2,8 @@
  * Copyright (C) 2026 Robert Nisipeanu */
 #include "block_pack.h"
 
+#include <time.h>
+
 #include <algorithm>
 #include <cmath>
 #include <condition_variable>
@@ -485,6 +487,14 @@ void pack_rows(const uint8_t *atlas, uint32_t w, uint32_t h, uint32_t by0, uint3
     pack_part(atlas, w, h, 0, bw, by0, by1, out + (size_t)by0 * bw * 8, bw, simd, scratch);
 }
 
+int64_t thread_cpu_ns()
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0)
+        return 0;
+    return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+}
+
 /* Persistent worker pool for multi-threaded pack_blocks(): lazily grows up to
  * the requested helper count and joins cleanly at process exit. */
 class PackPool {
@@ -501,7 +511,7 @@ public:
                 t.join();
     }
 
-    void run(const uint8_t *atlas, uint32_t w, uint32_t h, uint8_t *out, uint32_t n)
+    void run(const uint8_t *atlas, uint32_t w, uint32_t h, uint8_t *out, uint32_t n, uint64_t *cpu_ns)
     {
         std::lock_guard<std::mutex> call_lock(call_mu_);
         const uint32_t want = n - 1;
@@ -520,6 +530,8 @@ public:
         const uint32_t rows = h / 4;
         if (active_workers == 0) {
             pack_rows(atlas, w, h, 0, rows, out, true, &caller_scratch_);
+            if (cpu_ns)
+                *cpu_ns = 0;
             return;
         }
         {
@@ -532,12 +544,16 @@ public:
             parts_ = parts;
             active_workers_ = active_workers;
             remaining_ = active_workers;
+            timed_ = cpu_ns != nullptr;
+            workers_cpu_ns_ = 0;
             gen_++;
         }
         cv_work_.notify_all();
         pack_rows(atlas, w, h, 0, rows / parts, out, true, &caller_scratch_);
         std::unique_lock<std::mutex> lock(mu_);
         cv_done_.wait(lock, [this] { return remaining_ == 0; });
+        if (cpu_ns)
+            *cpu_ns = workers_cpu_ns_;
     }
 
 private:
@@ -549,7 +565,7 @@ private:
             const uint8_t *atlas = nullptr;
             uint8_t *out = nullptr;
             uint32_t w = 0, h = 0, by0 = 0, by1 = 0;
-            bool run_slice = false;
+            bool run_slice = false, timed = false;
             {
                 std::unique_lock<std::mutex> lock(mu_);
                 cv_work_.wait(lock, [this, seen] { return stop_ || gen_ != seen; });
@@ -565,11 +581,15 @@ private:
                     const uint32_t t = idx + 1;
                     by0 = rows_ * t / parts_;
                     by1 = rows_ * (t + 1) / parts_;
+                    timed = timed_;
                 }
             }
             if (run_slice) {
+                const int64_t cpu0 = timed ? thread_cpu_ns() : 0;
                 pack_rows(atlas, w, h, by0, by1, out, true, &scratch);
+                const int64_t spent = timed ? std::max<int64_t>(0, thread_cpu_ns() - cpu0) : 0;
                 std::lock_guard<std::mutex> lock(mu_);
+                workers_cpu_ns_ += (uint64_t)spent;
                 if (--remaining_ == 0)
                     cv_done_.notify_one();
             }
@@ -586,7 +606,8 @@ private:
     uint8_t *out_ = nullptr;
     uint32_t w_ = 0, h_ = 0, rows_ = 0, parts_ = 1, active_workers_ = 0, remaining_ = 0;
     uint64_t gen_ = 0;
-    bool stop_ = false;
+    uint64_t workers_cpu_ns_ = 0;   /* the workers' CPU time on the call, when timed_ */
+    bool stop_ = false, timed_ = false;
 };
 
 PackPool &pack_pool()
@@ -618,15 +639,17 @@ void pack_blocks_scalar(const uint8_t *atlas, uint32_t w, uint32_t h, uint8_t *o
     pack_rows(atlas, w, h, 0, h / 4, out, false, &local_scratch());
 }
 
-void pack_blocks(const uint8_t *atlas, uint32_t w, uint32_t h, uint8_t *out, unsigned threads)
+void pack_blocks(const uint8_t *atlas, uint32_t w, uint32_t h, uint8_t *out, unsigned threads, uint64_t *cpu_ns)
 {
     const uint32_t rows = h / 4;
     const uint32_t n = std::max(1u, std::min(threads, rows));
     if (n <= 1) {
         pack_rows(atlas, w, h, 0, rows, out, true, &local_scratch());
+        if (cpu_ns)
+            *cpu_ns = 0;
         return;
     }
-    pack_pool().run(atlas, w, h, out, n);
+    pack_pool().run(atlas, w, h, out, n, cpu_ns);
 }
 
 void pack_block_rect(const uint8_t *atlas, uint32_t w, uint32_t h, uint32_t bx0, uint32_t by0, uint32_t bx1,

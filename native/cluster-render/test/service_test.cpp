@@ -89,6 +89,7 @@
 #include <fstream>
 #include <functional>
 #include <memory>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -140,7 +141,16 @@ static int next_rig()
 struct Rig {
     std::string path = "/tmp/crs-service-test-" + std::to_string(getpid()) + "-" + std::to_string(next_rig()) + ".sock";
     FakeGpu gpu;
-    FakePort port;
+    struct : FakePort {
+        std::set<uint64_t> remembered;
+        void set_remember(uint64_t content, bool enabled) override
+        {
+            if (enabled)
+                remembered.insert(content);
+            else
+                remembered.erase(content);
+        }
+    } port;
     ServiceConfig sc;
     std::unique_ptr<Service> svc;
     std::vector<cr::Client *> clients;
@@ -421,6 +431,56 @@ static uint32_t show_map(Rig &r, cr::Client &a, const cr::LayerOptions &lo)
     return map;
 }
 
+static void layer_remember()
+{
+    Rig r;
+    const uint64_t widget = 43204001;
+    r.sc.targets[0].content = widget;
+    r.sc.fade_ms = 200;
+    r.start();
+    cr::Client client("widget", r.path);
+    r.clients = {&client};
+    r.pump(50);
+    cr::LayerOptions lo;
+    lo.target = "map";
+    cr::ImageOptions image;
+    image.w = image.h = 4;
+    const uint32_t first = client.image(lo, image);
+    const uint8_t pixels[4 * 4 * 4] = {};
+    client.pixels(first, {}, pixels, sizeof pixels);
+    r.pump(400);
+    ok("a ready layer defaults to remember 0", r.port.requests == 1 && r.port.remembered.empty());
+
+    cr::LayerOptions other = lo;
+    other.remember = other.prewarm = true;
+    const uint32_t second = client.video(other, cr::VideoOptions());
+    r.pump(100);
+    ok("a prewarmed layer opts an existing offer in", r.port.remembered.count(widget));
+    other.prewarm = false;
+    client.set(second, other);
+    r.pump(100);
+    ok("a layer without a frame or prewarm does not opt in", r.port.remembered.empty());
+    lo.remember = true;
+    client.set(first, lo);
+    r.pump(100);
+    ok("set on a ready layer updates the same offer", r.port.requests == 1 && r.port.remembered.count(widget));
+
+    r.svc.reset();
+    r.port.remembered.clear();
+    r.start();
+    r.pump(2000);
+    ok("reconnect offers the target with the latest layer option", r.port.remembered.count(widget));
+    other.prewarm = true;
+    other.visible = false;
+    client.set(second, other);
+    lo.visible = false;
+    client.set(first, lo);
+    r.pump(50);
+    ok("hiding the last visible layer opts out during the fade", r.port.remembered.empty());
+    r.pump(300);
+    ok("hidden layers remain opted out after the fade", r.port.remembered.empty());
+}
+
 /* A hold of the guidance slot following the map. */
 static void guide_hold()
 {
@@ -529,6 +589,183 @@ static void guide_hold_choice()
     ours = r.port.row(0x105, kGuide);
     ok("a client that never sends guide_hold: the map shown and held",
        r.svc->slots().status(0).state == TargetState::Shown && ours && ours->map_status == 1 && box_status(r) == 3);
+}
+
+enum class HudRun { Morning, Restart, SwitchOff, Recovered, Suspended };
+
+/* Store #371. The afternoon trace averaged 504 KB/s with no holds.
+ * Model four 126 KB frames a second. The morning log lacks per-second
+ * samples, so model writes stopping at the last reply. */
+static void hud_link_loss(HudRun run)
+{
+    char dir[] = "/tmp/crs-hud-loss.XXXXXX";
+    if (!mkdtemp(dir)) {
+        ok("HUD loss state directory", false);
+        return;
+    }
+    Rig r(5500 * 1024);
+    TargetSpec &hud = r.sc.targets[1];
+    hud.name = "hud";
+    hud.slot = 0x323;
+    hud.width = 800;
+    hud.height = 480;
+    hud.share = true;
+    const std::string file = std::string(dir) + "/upload-ceiling";
+    r.sc.ceiling.path = file;
+    r.svc.reset();
+    r.start();
+    int64_t boot = 1000000;
+    r.svc->server().boot_clock = [&] { return boot + r.now; };
+    cr::Client c("map", r.path);
+    r.clients = {&c};
+    cr::LayerOptions lo;
+    lo.target = "hud";
+    cr::VideoOptions vo;
+    vo.w = 384;
+    vo.h = 224;
+    const uint32_t video = c.video(lo, vo);
+    std::vector<uint8_t> frame(vo.w * vo.h * 3 / 2);
+    int seq = 0;
+    auto draw = [&](int frames) {
+        while (frames--) {
+            ++seq;
+            std::fill(frame.begin(), frame.end(), (uint8_t)(seq * 37));
+            c.frame(video, frame.data(), frame.size(), seq);
+            r.pump(250, 10);
+        }
+    };
+    draw(4);   /* leave the initial fetch out of the 30 seconds */
+    const WriteStats start = r.svc->compositor().write_stats(1);
+    draw(120);
+    Governor &gov = r.svc->compositor().governor();
+    const WriteStats writes = r.svc->compositor().write_stats(1);
+    ok("HUD video alone: shown, writing without holds, outside the ordinary upload score",
+       r.svc->slots().status(1).state == TargetState::Shown && writes.bytes - start.bytes == 30 * 504 * 1024 &&
+           writes.holds == start.holds && !gov.active(r.now));
+    if (run == HudRun::SwitchOff) {
+        /* Dec 2: map hidden, HUD released, silence 24.7 s after hide,
+         * service gone 413 ms later, then a long absence. */
+        c.drop(video);
+        r.pump(24659, 1);
+        ok("HUD released before the silence", r.svc->slots().status(1).state == TargetState::Idle);
+        r.svc->heartbeat(true, r.now);
+        r.pump(413, 1);
+        r.port.set_up(false);
+        r.pump(180000, 1000);
+        ok("ordinary switch-off leaves no loss or lower cap", !gov.lost_level() && gov.cap() == 5500u * 1024);
+    } else {
+        const bool morning = run == HudRun::Morning;
+        if (morning) {
+            r.pump(2244 - 250, 1);
+        } else {
+            draw(8);
+            r.pump(3, 3);
+        }
+        r.svc->heartbeat(true, r.now);
+        if (!morning)
+            draw(6);
+        r.pump(morning ? 344 : 94, 1);
+        r.port.set_up(false);
+        ok("after the reply gap the HUD loss is pending without scoring a stall",
+           gov.score(r.now) == 0 && gov.lost_level() == 5500u * 1024);
+        r.pump(52000, 1000);
+        ok("52 seconds away: only the pending loss is on disk",
+           gov.cap() == 5500u * 1024 && access(file.c_str(), F_OK) != 0 && !access((file + ".lost").c_str(), F_OK));
+        if (morning) {
+            r.pump(160000, 1000);
+            ok("212 seconds away: one step down", gov.cap() == 5000u * 1024 && gov.removal_level() == 5500u * 1024);
+        } else if (run == HudRun::Recovered) {
+            r.port.set_up(true);
+        } else if (run == HudRun::Suspended) {
+            r.pump(67000, 1000);
+            boot += 300000;
+            r.pump(1000, 1000);
+            ok("wake on the confirmation tick cancels the loss", !gov.lost_level() && !gov.removal_level());
+        }
+    }
+    r.svc.reset();
+    r.start();
+    const bool lost = run == HudRun::Morning || run == HudRun::Restart;
+    ok(lost ? "restart remembers the HUD loss once" : "restart after recovery or sleep keeps the full ceiling",
+       r.svc->compositor().governor().cap() == (lost ? 5000u : 5500u) * 1024 && access((file + ".lost").c_str(), F_OK) != 0);
+    r.svc.reset();
+    unlink(file.c_str());
+    unlink((file + ".lost").c_str());
+    rmdir(dir);
+}
+
+static void link_loss_controls()
+{
+    enum Case { Still, Settle, Stale, Background, Released, Shutdown, Resumed, Slept, Back };
+    for (Case test : {Still, Settle, Stale, Background, Released, Shutdown, Resumed, Slept, Back}) {
+        Rig r(5500 * 1024);
+        int64_t boot = 1000000;
+        r.svc->server().boot_clock = [&] { return boot + r.now; };
+        cr::Client c("map", r.path);
+        r.clients = {&c};
+        r.pump(50);
+        cr::LayerOptions lo;
+        lo.target = "map";
+        const uint32_t map = show_map(r, c, lo);
+        r.pump(2000);
+        Governor &gov = r.svc->compositor().governor();
+        if (test == Settle) {
+            auto f = atlas(1);
+            f[0] += 100;
+            f[256] += 4;   /* another tile, below the noise threshold */
+            c.frame(map, f.data(), f.size(), 2);
+            r.pump(1000);
+            const auto before = r.svc->compositor().write_stats(0);
+            c.repeat(map, 3);
+            c.poll(r.now);
+            r.pump(10);
+            const auto after = r.svc->compositor().write_stats(0);
+            ok("repeat at the settle deadline writes the quiet tile", after.bytes > before.bytes &&
+                                                                      after.frames > before.frames);
+        } else {
+            for (int i = 2; i <= (test == Still ? 2 : 3); i++) {
+                const auto f = atlas(i * 5);
+                c.frame(map, f.data(), f.size(), i);
+                r.pump(250);
+            }
+        }
+        if (test == Slept)
+            boot += 3600000;
+        r.pump(test == Stale || test == Background ? 3100 : 1800);
+        if (test == Background) {
+            lo.target = "panel";
+            lo.visible = false;
+            lo.preload = true;
+            const uint32_t panel = show_map(r, c, lo);
+            r.port.stock_map(0x203, 0x02000001);
+            lo.visible = true;
+            c.set(panel, lo);
+            r.pump(200);
+            const auto f = atlas(6);
+            c.frame(panel, f.data(), f.size(), 2);
+            r.pump(200);
+            ok("the panel writes behind stock content while the map is still",
+               gov.active(r.now) && r.svc->slots().loaded(1));
+        }
+        r.svc->heartbeat(true, r.now);
+        if (test == Resumed)
+            r.svc->heartbeat(false, r.now);
+        if (test == Released)
+            c.drop(map);
+        r.pump(700);
+        if (test == Shutdown)
+            r.svc->shutdown(r.now);
+        r.port.set_up(false);
+        if (test == Back) {
+            ok("recent map frames qualify across a two-second gap", gov.lost_level() == 5500u * 1024);
+            r.pump(10000, 100);
+            r.port.set_up(true);
+        }
+        const char *names[] = {"one still frame", "settling repeat", "stale video", "unrelated upload",
+                               "map released", "shutdown", "replies resumed", "slept before silence",
+                               "display back in 10 s"};
+        ok((std::string(names[test]) + ": no pending loss").c_str(), !gov.lost_level());
+    }
 }
 
 /* The KOMBI restarting: our mappings dropped and the display service gone,
@@ -3282,9 +3519,12 @@ static void hosting_from_layers()
     r.pump(1500);
     ok("layer hosts: after a restart the client sends no host it was refused", !b.hosts.count("map"));
 
-    /* Kept by the client across a restart. */
+    /* Kept by the client across a restart, its layout too (PROTOCOL.md "The host's layout"). */
+    h.layout = "my_app/wide";
     a.host(h);
     r.pump(100);
+    ok("layer hosts: the host's layout told to the producer, the hello saying the service takes it",
+       a.takes_host_layout() && b.hosts.count("map") && b.hosts["map"].layout == "my_app/wide");
     r.svc.reset();
     r.pump(100);
     ok("layer hosts: the service gone: nothing hosted", b.hosts.empty());
@@ -3293,8 +3533,114 @@ static void hosting_from_layers()
     b.frame(video, f2.data(), f2.size(), 3);
     r.pump(1000);
     ok("layer hosts: after a restart the client sends it again: hosted, the map under the theme again",
-       b.hosts.count("map") && b.hosts["map"].into == "panel" &&
+       b.hosts.count("map") && b.hosts["map"].into == "panel" && b.hosts["map"].layout == "my_app/wide" &&
            stack_of(r.gpu.graph("panel"), names) == "low mid map bg frame high");
+    h.layout = "my_app/wide.x";
+    a.host(h);
+    r.pump(100);
+    ok("layer hosts: a layout name with a dot refused, the host ended", !b.hosts.count("map"));
+    h.layout.clear();
+    a.host(h);
+    r.pump(100);
+    ok("layer hosts: hosted again with no layout: the event says none",
+       b.hosts.count("map") && b.hosts["map"].layout.empty());
+
+    /* A place for the producer's turn card (PROTOCOL.md "The host's turn
+     * card"): in the event only when the host gives one; the producer's
+     * marked image is then by its video, over it, else at its own place. */
+    const Rect R_CARD{800, 170, 360, 56};
+    std::vector<std::pair<std::string, Rect>> cards = names;
+    cards.push_back({"card", R_CARD});
+    cr::LayerOptions card_lo = lo_at(R_CARD, "content", 1);
+    card_lo.hosted = "map";
+    cr::ImageOptions card_io;
+    card_io.w = R_CARD.w;
+    card_io.h = R_CARD.h;
+    const uint32_t card = b.image(card_lo, card_io);
+    const std::vector<uint8_t> card_px((size_t)R_CARD.w * R_CARD.h * 4, 200);
+    b.pixels(card, {}, card_px.data(), card_px.size());
+    r.pump(500);
+    const auto stacked = [&]() { return stack_of(r.gpu.graph("panel"), cards); };
+    const auto host_event = [&r]() {
+        Raw raw(r.path);
+        raw.send("{\"op\":\"hello\",\"app\":\"raw\",\"proto\":1}");
+        r.pump(100);
+        const std::string got = raw.events();
+        const size_t from = got.find("{\"ev\":\"host\",");
+        return from == std::string::npos ? std::string() : got.substr(from, got.find('}', from) + 1 - from);
+    };
+    const std::string plain = "{\"ev\":\"host\",\"target\":\"map\",\"into\":\"panel\",\"shown\":1,\"x\":700,\"y\":160,"
+                              "\"w\":560,\"h\":400,\"src_x\":264,\"src_y\":40,\"src_w\":560,\"src_h\":400,\"layout\":\"\"";
+    ok("layer hosts: no place for a turn card: the event as before, a marked image at its own place",
+       a.takes_host_card() && host_event() == plain + "}" && eb.layer[card] == "shown" &&
+           stacked() == "low mid map bg frame card high");
+    h.card_x = 980; h.card_top = 170; h.card_w = 360;
+    a.host(h);
+    r.pump(200);
+    ok("layer hosts: a place at the top: told, the marked image just over the video, under the theme",
+       b.hosts["map"].card_x == 980 && b.hosts["map"].card_top == 170 && b.hosts["map"].card_w == 360 &&
+           b.hosts["map"].card_bottom == 0 &&
+           host_event() == plain + ",\"card_x\":980,\"card_top\":170,\"card_w\":360}" &&
+           stacked() == "low mid map card bg frame high" &&
+           has(r.svc->server().status_text(r.now), ", turn card 360 wide at 980, top 170; live"));
+    b.drop(video);
+    video = b.video(hl, crop);
+    b.frame(video, f2.data(), f2.size(), 4);
+    r.pump(1000);
+    ok("layer hosts: the video made again after the image: still under it", stacked() == "low mid map card bg frame high");
+    a.set(bg, ex);
+    r.pump(500);
+    ok("layer hosts: an exclusive background: the video just over it, the card over that",
+       stacked() == "bg map card frame high");
+    a.set(bg, bg_lo);
+    h.card_x = 1080; h.card_top = 160; h.card_bottom = 560;
+    a.host(h);
+    r.pump(500);
+    ok("layer hosts: another place, to the rect's edges, with one at the bottom: told",
+       b.hosts["map"].card_x == 1080 && b.hosts["map"].card_top == 160 && b.hosts["map"].card_bottom == 560 &&
+           host_event() == plain + ",\"card_x\":1080,\"card_top\":160,\"card_w\":360,\"card_bottom\":560}" &&
+           stacked() == "low mid map card bg frame high");
+    r.svc.reset();
+    r.pump(100);
+    r.start();
+    r.pump(1500);
+    b.frame(video, f2.data(), f2.size(), 4);
+    r.pump(1000);
+    ok("layer hosts: after a restart the client sends the place again, the card over the video again",
+       b.hosts.count("map") && b.hosts["map"].card_w == 360 && b.hosts["map"].card_bottom == 560 &&
+           stacked() == "low mid map card bg frame high");
+    {
+        Raw raw(r.path);
+        raw.send("{\"op\":\"hello\",\"app\":\"raw\",\"proto\":1}");
+        size_t sent = 0, refused = 0;
+        for (const char *place :
+             {"\"card_x\":980,\"card_top\":170", "\"card_x\":980,\"card_w\":360", "\"card_top\":170,\"card_w\":360",
+              "\"card_bottom\":550", "\"card_x\":879,\"card_top\":170,\"card_w\":360",
+              "\"card_x\":1081,\"card_top\":170,\"card_w\":360", "\"card_x\":980,\"card_top\":159,\"card_w\":360",
+              "\"card_x\":980,\"card_top\":560,\"card_w\":360",
+              "\"card_x\":980,\"card_top\":170,\"card_w\":360,\"card_bottom\":160",
+              "\"card_x\":980,\"card_top\":170,\"card_w\":360,\"card_bottom\":561",
+              "\"card_x\":-1,\"card_top\":170,\"card_w\":360"}) {
+            raw.send(std::string("{\"op\":\"host\",\"into\":\"panel\",\"target\":\"map\",\"x\":700,\"y\":160,\"w\":560,"
+                                 "\"h\":400,") + place + "}");
+            sent++;
+        }
+        r.pump(100);
+        const std::string got = raw.events();
+        for (size_t p = 0; (p = got.find("\"op\":\"host\"", p)) != std::string::npos; p++)
+            refused++;
+        ok("layer hosts: refused: a part of a turn card's place, a place outside the rect on any side",
+           sent == 11 && refused == sent && has(got, "card_x, card_top, card_w go together, card_bottom only with them") &&
+               has(got, "the turn card's place must lie within the host's x, y, w, h") &&
+               has(got, "card_x must be a number from 0 to 65535"));
+    }
+    h.card_x = h.card_top = h.card_bottom = 0;
+    h.card_w = 0;
+    a.host(h);
+    r.pump(200);
+    ok("layer hosts: no place any more: the event as before, the image at its own place",
+       host_event() == plain + "}" && stacked() == "low mid map bg frame card high");
+    b.drop(card);
 
     /* The theme's client gone (it exits). */
     a.unhost("map");
@@ -5034,9 +5380,24 @@ static void idle_cadence_and_status_file()
     ok("counters.txt: a dropped layer's writes kept, not rewritten while nothing is written",
        c0 && c1 && sc0.st_ino == sc1.st_ino && frames2 == sent && bytes2 == bytes);
 
+    /* stages.txt: the video's steps in a closed window. */
+    r.pump(11000);
+    const std::string stages_path = dir + "/stages.txt";
+    std::ifstream in(stages_path);
+    const std::string stages((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    long long unix_s = 0, window_ms = 0;
+    unsigned long long stage_frames = 0;
+    ok("stages.txt: a window with the video's frames, its take, tiles, write and stage steps and the flushes",
+       std::sscanf(stages.c_str(), "window: unix=%lld ms=%lld frames=%llu", &unix_s, &window_ms, &stage_frames) == 3 &&
+           window_ms >= 10000 && stage_frames >= 1 &&
+           stages.find("\ntake: n=") != std::string::npos && stages.find("\ntiles: n=") != std::string::npos &&
+           stages.find("\nwrite: n=") != std::string::npos && stages.find("\nstage: n=") != std::string::npos &&
+           stages.find("\nflush: n=") != std::string::npos);
+
     r.svc.reset();
     unlink(status_path.c_str());
     unlink(counters_path.c_str());
+    unlink(stages_path.c_str());
     rmdir(dir.c_str());
 }
 
@@ -5551,14 +5912,78 @@ int main()
             std::printf("cleanup failed\n");
     }
 
+    {
+        /* The display service gone with a target shown, heartbeat replies
+         * silent just before while writes went, and away 2 min: the link
+         * lost, a removal at the cap, remembered; the head unit asleep
+         * while it waits: not counted. */
+        char tmpl[] = "/tmp/crs-ceiling.XXXXXX";
+        const std::string dir = mkdtemp(tmpl) ? tmpl : "/tmp";
+        const std::string file = dir + "/upload-ceiling";
+        { std::ofstream(file) << "ceiling_kb 5000\nclean_runs 1\n"; }
+        Rig lr(5500 * 1024);
+        lr.sc.ceiling.path = file;
+        lr.svc.reset();
+        lr.start();
+        lr.pump(2000);
+        Governor &gov = lr.svc->compositor().governor();
+        cr::Client c("map", lr.path);
+        lr.clients = {&c};
+        lr.pump(50);
+        cr::LayerOptions lo;
+        lo.target = "map";
+        const uint32_t map = show_map(lr, c, lo);
+        auto disconnect = [&](int seq) {
+            const auto frame = atlas(seq);
+            c.frame(map, frame.data(), frame.size(), seq);
+            lr.pump(200);
+            lr.svc->heartbeat(true, lr.now);
+            /* The two #395 withdrawals followed silence by 820 and 671 ms. */
+            lr.pump(seq == 2 ? 820 : 671, 1);
+            lr.port.watchdog();
+            lr.port.set_up(false);
+            ok("loss during active upload is pending", gov.lost_level() == gov.cap());
+        };
+        disconnect(2);
+        lr.pump(60000);
+        std::string first;
+        std::ifstream in(file);
+        std::getline(in, first);
+        const bool waited = gov.cap() == 5000u * 1024 && first == "ceiling_kb 5000";
+        lr.pump(61000);
+        std::ifstream in2(file);
+        std::getline(in2, first);
+        ok("the display link lost at 5000: not counted for 2 min, then the cap 4500 and 4500 remembered",
+           waited && gov.cap() == 4500u * 1024 && gov.ceiling() == 4500u * 1024 && first == "ceiling_kb 4500");
+        int64_t boot = 1000000;
+        lr.svc->server().boot_clock = [&] { return boot + lr.now; };
+        lr.port.set_up(true);
+        lr.pump(2000);
+        disconnect(3);
+        lr.pump(40000);
+        boot += 4 * 3600 * 1000;
+        lr.pump(180000);
+        std::ifstream in3(file);
+        std::getline(in3, first);
+        ok("the head unit asleep while the display is away: not counted",
+           gov.cap() == 4500u * 1024 && first == "ceiling_kb 4500");
+        lr.svc.reset();
+        if (std::system(("rm -rf " + dir).c_str()) != 0)
+            std::printf("cleanup failed\n");
+    }
+
     std::string text = r.svc->server().status_text(r.now);
     ok("the status names the targets and the layers",
        text.find("target map") != std::string::npos && text.find("image of overlay") != std::string::npos);
     take_over_and_fall_back();
     guide_hold();
     guide_hold_choice();
+    layer_remember();
     hud_yield_choice();
     hud_auto_move();
+    for (HudRun run : {HudRun::Morning, HudRun::Restart, HudRun::SwitchOff, HudRun::Recovered, HudRun::Suspended})
+        hud_link_loss(run);
+    link_loss_controls();
     display_drops();
     loss_guard();
     loss_guard_hud_move();

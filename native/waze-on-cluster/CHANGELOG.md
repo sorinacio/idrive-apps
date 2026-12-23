@@ -2,18 +2,140 @@
 
 ## Unreleased
 
-## 0.16.90
+## 0.20.3
 
-Test build of the fork sorinacio/idrive-apps, not one of Robert's releases:
-waze-on-cluster 0.16.7 with the change below.
+On iDrive 8, the HUD map can fill the whole width of the HUD's map area.
+Its standard size stays 85%.
 
-Apps can now set the size of the CarPlay and Android Auto map on the
-cluster while the car runs. The newest request wins, and the previous one
-comes back when that app gives its size back or closes. With no request,
-the map keeps BMW's 1088x480 slot. CarPlay takes a new size at the phone's
-next session, Android Auto at the next phone connection, and neither has
-to restart. A session already running when the size changes ends, and the
-phone connects again. The patch is the same at every size.
+## 0.20.2
+
+**Save logs** shows what uses the head unit's processor and memory:
+
+- `processes.txt` lists every app and process with its CPU and memory at
+  that moment.
+- The journal's 30-second lines name the app or service of the 12 busiest
+  processes, with their memory.
+
+## 0.20.1
+
+Uses less of the head unit's processor during wireless CarPlay and Android
+Auto: Maps on cluster reads the head unit's diagnostic log only while you
+run **Start capture**.
+
+## 0.20.0
+
+The turn card also shows on a map inside another app's cluster design,
+where that app gives it a place.
+
+## 0.19.1
+
+Maps on cluster reuses the checked Android Auto display settings when
+verifying a change. The supported densities and turn card options stay
+the same. CarPlay keeps the map view status intact when it stops sharing
+the same view after repeated disconnections.
+
+## 0.19.0
+
+Resize the turn card over the iDrive 7 map from 75% to 150%. Without
+directions, moving the size shows an example.
+
+## 0.18.7
+
+Maps on cluster checks Android Auto’s display configuration faster when
+preparing or removing the map.
+
+## 0.18.6
+
+Maps on cluster reads the diagnostic app IDs without starting up the
+capture service’s code. CarPlay and Android Auto share the same checks
+for firmware build IDs.
+
+## 0.18.5
+
+Maps on cluster checks CarPlay and Android Auto compatibility faster.
+
+## 0.18.4
+
+The turn card shows arrival times in iDrive's 12-hour or 24-hour format,
+even when you change the setting during navigation.
+
+## 0.18.3
+
+The boot check waits for an ongoing restore to finish if a stop arrives
+as soon as the restore starts.
+
+## 0.18.2
+
+On iDrive 8, the experimental HUD map follows the CarPlay cluster stream.
+Cars coded 9 or 10 keep BMW's built-in display. For coding 7, the tool
+checks the installed CarPlay build for a compatible display and variant
+table before offering the high display to the phone. The cluster still
+decides when to request it. Save logs includes the stream requests.
+
+## 0.18.1
+
+Maps on cluster can switch between the centred CarPlay map and the wider
+safe area for the map app's own turn card during a drive. Android Auto
+keeps its turn card settings.
+
+## 0.18.0
+
+Apps that host the map can declare map layouts of their own; the map is
+drawn for that shape from the next phone connection on, and the HUD keeps
+its look.
+
+The map on the cluster can follow the phone from one map layout to another
+within its stream, without restarting the picture.
+
+CarPlay can give the phone several cluster map layouts and switch between
+them without reconnecting.
+
+On Android Auto, the cluster map's layouts switch live too: the phone's
+cluster stream is 1920x1080 from the next head-unit start, with the map
+drawn exactly as before, and each layout a set of margins and insets in it
+that the phone takes without reconnecting. Builds where Cinemo's Android
+Auto library or aapd's listener is not found keep the 1280x720 stream. Save
+logs holds aapd's layout session and its last switch.
+
+## 0.17.2
+
+The Store shows on Maps on cluster's row when the CarPlay or Android Auto
+patch you have on is not working because of the tool itself, with the
+reason, and the line goes once the patch works again.
+
+## 0.17.1
+
+The CarPlay patch applies, and Maps on cluster can be removed: 0.17.0 left
+out a file the CarPlay patch needs.
+
+## 0.17.0
+
+The app's **Cluster map colours** (Auto, Light or Dark; Dark, the cluster as
+BMW ships it, by default) reach CarPlay's cluster map and apply at once.
+
+The app's **Same Apple Maps view on both screens** reaches CarPlay at the iPhone's
+next connection, and is turned off again when CarPlay keeps disconnecting
+with it.
+
+## 0.16.10
+
+When the CarPlay map on the cluster loses its picture (`Stream lost`), the
+head unit asks the phone for a new one, so the map comes back by itself,
+usually within seconds, without reconnecting the phone.
+
+## 0.16.9
+
+Save logs' wifi-power.txt also holds connman's errors when the car's P2P
+(wireless CarPlay and Android Auto) fails to start, and the Wi-Fi chip's
+failures: a hung or crashed chip, firmware that did not load, commands that
+timed out.
+
+## 0.16.8
+
+Save logs adds wifi-power.txt: connman's lines about powering the car's
+Wi-Fi and P2P on and off, and the Internet uplink's about taking and giving
+back the car's Wi-Fi, over the current boot. They show when the car switched
+its own Wi-Fi off just after starting it, which stops wireless CarPlay.
 
 ## 0.16.7
 

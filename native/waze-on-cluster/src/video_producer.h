@@ -45,16 +45,24 @@
  * for that slot, and a frame decoded on the FIFO reader wakes it. Each
  * frame is counted once, a late picture's when it was decoded.
  *
- * The crop (map_size_file.h). At each SPS the decoder asks for its
- * sequence's crop: the map size file is read again, and its Android Auto
- * crop taken while it is whole, src_crop otherwise; crop_choice() has what
- * the last sequence took, for the status line.
- *
  * Parts (hosted_vpp_scale, set_part). The frames are the part of the frame
  * a host shows, at its size, as the decoder's VPP makes them, for as long
  * as it can; take() says which. A part's pictures count for the freeze
  * watch and the minute's tally as the whole frame's do, sampled at their
  * size. Without set_part nothing of it runs.
+ *
+ * Layouts (set_layout, layout_state.h). The decoder serves the layout asked
+ * for from the access unit switch_at picks for it: the first IDR arriving
+ * soon after the view notice, else the first frame arriving a frame interval
+ * after it (an RTP access unit's arrival is its last packet's; raw bytes
+ * arrive as they are read). The notice reaches this process on the main
+ * loop, so a frame decoded before it got here keeps the layout before. Its
+ * frames come at the layout's size (take()), the first after a switch
+ * counted as a change, sampled as a part's are. No keyframe is asked for.
+ * Each projection's stream (CarPlay's, Android Auto's) has its layout, each
+ * switched so; a picture takes the one whose crop is of its sequence's
+ * size (Decoder::set_layout), from the first picture of a stream of the
+ * other's size on. Without set_layout nothing of it runs.
  *
  * Losses (stream_health.h). A lost packet costs only the NAL unit it was in
  * (rtp_h264.h); the decoder decodes through it and the frames it flags
@@ -82,7 +90,7 @@
 #include "gap_settler.h"
 #include "h264_source.h"
 #include "keyframe_wait.h"
-#include "map_size_file.h"
+#include "layout_state.h"
 #include "packet_queue.h"
 #include "picture_pace.h"
 #include "rtp_h264.h"
@@ -103,9 +111,6 @@ struct VideoConfig {
     uint32_t tex_width = 1088;      /* decode target: the map area's size, which the patch */
     uint32_t tex_height = 480;      /* advertises to the phone */
     SourceCrop src_crop;            /* the part of a picture of its size that is the map */
-    /* The map size file each sequence takes its crop from, src_crop
-     * without it (map_size_file.h); empty: src_crop alone. */
-    std::string map_size_file;
     /* Low bits of each Y, U and V level rounded away in the decoder's
      * packing (round_levels, yuv_atlas.h): at 2 a byte is at most 2 levels
      * off and 0, 128 and 255 stay exact. 0: exact. */
@@ -138,7 +143,15 @@ public:
      * buffer comes back for the next one), or with *same the picture last
      * taken again (*frame untouched); false when there is none. With part,
      * the part of the frame it is (set_part; unset: the whole frame). */
-    bool take(std::vector<uint8_t> *frame, uint64_t *id, bool *same, OutputPart *part = nullptr);
+    bool take(std::vector<uint8_t> *frame, uint64_t *id, bool *same, OutputPart *part = nullptr, uint32_t *w = nullptr,
+              uint32_t *h = nullptr, HudPart *hud = nullptr);
+    /* The layout of projection `stream` (Decoder::kLayouts of them) the
+     * decoder serves from the access unit switch_at picks (the header's
+     * "Layouts"). Main thread. */
+    void set_layout(const LayoutServe &l, int stream = 0);
+    /* How the last layout switch was timed, for the diagnostics ("" before
+     * the first). */
+    std::string layout_switch() const;
     /* hosted_vpp_scale: the frames from the next picture on are this part
      * of the frame, at its size, made by VPP (Decoder::set_part), as far as
      * VPP can; unset: the whole frame. Main thread. */
@@ -180,7 +193,8 @@ public:
     /* The newest decoded frame has no picture yet and gets one late
      * (picture_pace.h): at once when the rate goes up. */
     bool picture_pending() const { return paced_.load(); }
-    /* When the last frame of the decode size was decoded; -1 for none. */
+    /* When the last frame of the decode size (or a part's or a layout's)
+     * was decoded; -1 for none. */
     int64_t last_frame_ms() const { return last_frame_ms_.load(); }
     /* The picture size of the last sequence's SPS; false before the first. */
     bool sequence(uint32_t *w, uint32_t *h) const
@@ -190,23 +204,8 @@ public:
         *h = (uint32_t)s;
         return s != 0;
     }
-    /* The crop the last sequence took at its SPS, and the map size file it
-     * came from (map_size_file.h); before the first, none. */
-    CropChoice crop_choice() const
-    {
-        std::lock_guard<std::mutex> lock(frame_mutex_);
-        return choice_;
-    }
-    /* The size of Android Auto's stream as the last sequence's crop has it:
-     * the map size file's aa_stream, else kAaWidth x kAaHeight. */
-    static const uint32_t kAaWidth = 1280, kAaHeight = 720;   /* aapd_conf.js's */
-    void aa_stream(uint32_t *w, uint32_t *h) const
-    {
-        const uint64_t s = aa_stream_.load();
-        *w = (uint32_t)(s >> 32);
-        *h = (uint32_t)s;
-    }
-    /* The last minute's pictures of the decode size, how many of them
+    /* The last minute's pictures of the decode size (or a part's or a
+     * layout's), how many of them
      * changed and whether the last was blank (FrameTally), once a minute
      * while pictures come, with the stream's losses and corrupted frames,
      * the queue's waits and the frames decoded without a picture, how the
@@ -229,6 +228,7 @@ public:
      * once a second: at boot the AVB bridge can come up after this service,
      * and the stream's keyframes are only at its start. Main thread. */
     void retry_sources(int64_t now_ms);
+    void rejoin_avb();
 
     /* The sources' states, the depacketiser and decoder, and what the 2nd
      * stream looks like on the wire, for the diagnostics. */
@@ -240,6 +240,9 @@ public:
      * about once a second from the main loop, which also tells the stream's
      * health. */
     int64_t keyframe_wait_ms(int64_t now_ms) const { return keyframe_wait_.wait_ms(now_ms); }
+    /* The keyframe wait's stall (keyframe_wait.h), as last sampled (main
+     * thread). */
+    int64_t keyframe_stall_ms(int64_t now_ms) const { return keyframe_wait_.stall_ms(now_ms); }
     void track_keyframe_wait(int64_t now_ms);
 
 private:
@@ -284,10 +287,9 @@ private:
     void on_frame(const VideoFrame &f, bool late, int64_t now_ms);
     /* The part set_part asked for, to the decoder. Under decode_mutex_. */
     void pass_part();
-    /* The decoder's question at each SPS (Decoder::on_sequence): the map
-     * size file read again, the crop for the sequence. Under
-     * decode_mutex_. */
-    SourceCrop sequence_crop();
+    /* Each access unit before the decoder takes it: the layout asked for,
+     * once switch_at says this one. Under decode_mutex_. */
+    void access_unit(const AccessUnit &au);
 
     struct PendingLog {
         bool warn;
@@ -319,8 +321,7 @@ private:
     RtpH264::Sink rtp_sink_;   /* built once, so a packet allocates nothing */
     /* Serialises the decode thread and the FIFO reader: guards decoder_,
      * decoder_up_, decoding_, rtp_, packet_, gaps_, raw_retry_ms_,
-     * feed_source_, au_last_us_, sps_log_, map_size_ and the pace's state
-     * below. */
+     * feed_source_, au_last_us_, sps_log_ and the pace's state below. */
     mutable std::mutex decode_mutex_;
     bool decoder_up_ = false, fifo_up_ = false, udp_up_ = false, avb_up_ = false;
     bool decoding_ = false;          /* the decoder held a sequence after the last feed */
@@ -332,7 +333,6 @@ private:
     int64_t feed_now_ms_ = 0;        /* monotonic ms cached for the current batch/call */
     int64_t au_last_us_ = -1;        /* the open RTP access unit's last packet's arrival */
     SpsLog sps_log_;
-    MapSizeCrop map_size_;
     GapSettler gaps_;
     std::vector<PendingLog> pending_logs_;
     mutable std::mutex stats_mutex_; /* leaf lock for probe_report() snapshot */
@@ -355,6 +355,8 @@ private:
     int ready_[2] = {-1, -1};        /* a byte written when a frame waits to be taken */
     uint32_t back_w_ = 0, back_h_ = 0;
     OutputPart back_part_;           /* the part of the frame it is */
+    bool back_layout_ = false;       /* a layout's (VideoFrame::layout) */
+    HudPart back_hud_;               /* its part for the HUD (VideoFrame::hud) */
     uint64_t back_id_ = 0;           /* its number in the decoder's lifetime */
     uint64_t same_total_ = 0;        /* pictures the same as the last (frame_mutex_) */
     ChangeSampler change_;           /* source thread */
@@ -363,6 +365,12 @@ private:
     std::unique_ptr<ChangeSampler> part_change_;
     uint32_t part_change_w_ = 0, part_change_h_ = 0;
     OutputPart part_asked_;          /* main thread */
+    LayoutServe layout_wanted_[Decoder::kLayouts];   /* set_layout's (frame_mutex_) */
+    std::atomic<bool> layout_due_{false};   /* layout_wanted_ not taken by the decode side yet */
+    LayoutServe layout_pending_[Decoder::kLayouts];  /* each projection's, its switch_at awaited while waiting (decode_mutex_) */
+    bool layout_waiting_[Decoder::kLayouts] = {false, false};   /* decode_mutex_ */
+    int64_t au_arrival_ms_ = 0;      /* the access unit being fed's arrival (decode_mutex_) */
+    std::string layout_switch_;      /* frame_mutex_ */
     OutputPart part_wanted_;         /* frame_mutex_ */
     std::atomic<bool> part_due_{false};   /* part_wanted_ is not the decoder's yet */
     FreezeWatch freeze_;             /* frame_mutex_ */
@@ -392,8 +400,6 @@ private:
     uint64_t paced_seen_ = 0;            /* paced_total_ at the last take_paced (main thread) */
     std::atomic<int64_t> last_frame_ms_{-1};
     std::atomic<uint64_t> sequence_{0};   /* width << 32 | height (sequence()) */
-    CropChoice choice_;                   /* crop_choice() (frame_mutex_) */
-    std::atomic<uint64_t> aa_stream_{(uint64_t)kAaWidth << 32 | kAaHeight};   /* aa_stream() */
     KeyframeWait keyframe_wait_;            /* main thread */
     std::string udp_status_, avb_status_, fifo_status_;   /* each source's state, for the probe report */
 

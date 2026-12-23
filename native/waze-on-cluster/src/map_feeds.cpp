@@ -10,11 +10,10 @@
 namespace woc {
 
 MapFeeds::MapFeeds(const FeedConfig &base, bool cluster, bool hud, unsigned hud_fps)
-    : base_(base), hud_fps_(hud_fps), cluster_on_(cluster), hud_on_(hud)
+    : base_(base), hud_fps_(hud_fps), cluster_on_(cluster), hud_on_(hud), frame_w_(base.video.w),
+      frame_h_(base.video.h)
 {
     base_.target = "map";
-    if (base_.hud_width_pct > kHudMaxPct)
-        base_.hud_width_pct = kHudMaxPct;
     follow();
 }
 
@@ -35,6 +34,7 @@ void MapFeeds::follow()
         fc.vpp_scale = false;   /* the HUD scales whole frames */
         fc.always_packed = false;   /* cluster map only */
         hud_.reset(new MapFeed(fc));
+        hud_->set_frame_size(frame_w_, frame_h_, hud_part_);
         hud_->set_stream(live_, frozen_, picture_);
         hud_->changed(id_);
         log_info("hud: on, at most %u frames a second", hud_fps_);
@@ -44,6 +44,7 @@ void MapFeeds::follow()
          * KOMBI shows its own content again */
         if (cluster_on) {
             cluster_.reset(new MapFeed(base_));
+            cluster_->set_frame_size(frame_w_, frame_h_);
             cluster_->set_stream(live_, frozen_, picture_);
             send_card();
             if (hud_ && hud_->latest(&copy_))
@@ -106,8 +107,6 @@ void MapFeeds::set_picture_coming(bool coming)
 
 void MapFeeds::set_hud_width(unsigned pct)
 {
-    if (pct > kHudMaxPct)
-        pct = kHudMaxPct;
     base_.hud_width_pct = pct;
     if (hud_)
         hud_->set_hud_width(pct);
@@ -136,6 +135,12 @@ void MapFeeds::set_turn_card(bool on, bool top)
     send_card();
 }
 
+void MapFeeds::set_turn_card_size(unsigned pct)
+{
+    card_size_pct_ = pct;
+    send_card();
+}
+
 void MapFeeds::set_maneuver(const Maneuver &m)
 {
     if (m == maneuver_)
@@ -144,10 +149,16 @@ void MapFeeds::set_maneuver(const Maneuver &m)
     send_card();
 }
 
+bool MapFeeds::compact_card() const
+{
+    return !card_top_ && !(cluster_ && cluster_->card_top_only());
+}
+
 void MapFeeds::send_card()
 {
     if (!cluster_)
         return;
+    card_compact_ = compact_card();
     /* none to draw, or no map to draw it over: nothing rendered */
     if (!card_on_ || maneuver_.kind == Maneuver::None || !card_has_map()) {
         cluster_->set_card(nullptr, 0, 0, 0, 0);
@@ -155,10 +166,10 @@ void MapFeeds::send_card()
     }
     /* below the arrow the compact card, clear of the phone's street name
      * (turn_card.h) */
-    const bool compact = !card_top_;
-    render_turn_card(maneuver_, &card_, compact);
-    cluster_->set_card(&card_, kTurnCardW, compact ? kTurnCardCompactH : kTurnCardH, kTurnCardX,
-                       card_top_ ? kTurnCardTopY : kTurnCardBottomY);
+    const bool compact = card_compact_;
+    const unsigned w = render_turn_card(maneuver_, &card_, compact, card_size_pct_);
+    cluster_->set_card(&card_, w, compact ? kTurnCardCompactH : kTurnCardH, kTurnCardX + (int)(kTurnCardW - w) / 2,
+                       compact ? kTurnCardBottomY : kTurnCardTopY, card_size_pct_, compact);
 }
 
 void MapFeeds::set_guide_hold(bool hold)
@@ -196,6 +207,7 @@ void MapFeeds::poll(int64_t now_ms)
         cluster_->poll(now_ms);
     if (hud_)
         hud_->poll(now_ms);
+    follow_card();
     feed_hud(now_ms);
 }
 
@@ -220,8 +232,15 @@ bool MapFeeds::poll(int64_t now_ms, const std::vector<pollfd> &fds, size_t first
         if ((rev & (POLLIN | POLLHUP | POLLERR)) || f->connected() != was_conn)
             renderer_ev = true;
     }
+    follow_card();
     feed_hud(now_ms);
     return renderer_ev;
+}
+
+void MapFeeds::follow_card()
+{
+    if (cluster_ && card_compact_ != compact_card())
+        send_card();
 }
 
 void MapFeeds::feed_hud(int64_t now_ms)
@@ -234,6 +253,16 @@ int64_t MapFeeds::wake_in_ms(int64_t now_ms) const
 {
     const int64_t c = cluster_ ? cluster_->wake_in_ms(now_ms) : -1, h = hud_ ? hud_->wake_in_ms(now_ms) : -1;
     return c < 0 ? h : h < 0 ? c : std::min(c, h);
+}
+
+void MapFeeds::set_frame_size(uint32_t w, uint32_t h, const HudPart &hud)
+{
+    frame_w_ = w;
+    frame_h_ = h;
+    hud_part_ = hud;
+    for (MapFeed *f : {cluster_.get(), hud_.get()})
+        if (f)
+            f->set_frame_size(w, h, hud);
 }
 
 /* The cluster's without a copy. The HUD's copy of a new picture is made
@@ -304,12 +333,15 @@ FeedStatus MapFeeds::status(const std::string &decode, const std::string &stream
     } else {
         const FeedStatus h = hud_->status(decode, stream);
         s.hud_state = h.disabled ? "disabled" : h.state;
+        s.hud_standard_pct = h.hud_standard_pct;
+        s.hud_max_pct = h.hud_max_pct;
         if (!cluster_) {
             s.upload_cap_kb = h.upload_cap_kb;
             s.upload_reason = h.upload_reason;
         }
     }
-    s.hud_width_pct = base_.hud_width_pct;
+    /* as shown: held to the widest once the renderer says it */
+    s.hud_width_pct = s.hud_max_pct && base_.hud_width_pct > s.hud_max_pct ? s.hud_max_pct : base_.hud_width_pct;
     s.hud_keep_shown = base_.hud_keep_shown;
     s.hud_offset_x = hud_ ? hud_->hud_offset_x() : base_.hud_offset_x;
     s.hud_offset_y = hud_ ? hud_->hud_offset_y() : base_.hud_offset_y;

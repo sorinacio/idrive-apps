@@ -67,7 +67,7 @@ struct Maneuver {
     int exit_deg = 0;
     std::string distance;   /* as shown: "200 m" */
     std::string road;       /* the road after the manoeuvre, or its description */
-    std::string arrival;    /* the arrival time at the destination, "HH:MM"; "" none */
+    std::string arrival;    /* the destination time in iDrive's format, "14:01" or "2:01 PM"; "" none */
     std::string remaining;  /* the time left to it, "12 min", "1 h 05"; only with arrival */
 
     bool operator==(const Maneuver &o) const
@@ -85,9 +85,14 @@ struct Maneuver {
  * false for another name. */
 bool maneuver_kind(const std::string &name, Maneuver::Kind *out);
 
-/* The card for m as kTurnCardW * kTurnCardH * 4 bytes of RGBA; compact,
- * kTurnCardW * kTurnCardCompactH, all on one line. */
-void render_turn_card(const Maneuver &m, std::vector<uint8_t> *rgba, bool compact = false);
+/* The widest the card shows on the map, its layer scaled by the owner's
+ * size (75-150%): within the part the cluster shows in full. */
+const unsigned kTurnCardMaxW = 450;
+
+/* The card for m as RGBA, kTurnCardH rows (compact: kTurnCardCompactH, all
+ * on one line); returns its width: kTurnCardW, or above 125% narrower, so
+ * that at size_pct it stays within kTurnCardMaxW. */
+unsigned render_turn_card(const Maneuver &m, std::vector<uint8_t> *rgba, bool compact = false, unsigned size_pct = 100);
 
 }  // namespace woc
 

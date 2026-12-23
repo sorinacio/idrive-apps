@@ -3,6 +3,7 @@
 #include "map_feed.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -32,6 +33,12 @@ bool target_size(const std::string &targets, const std::string &name, uint32_t *
     return false;
 }
 
+/* The HUD map's widest size on the renderer's backend. */
+unsigned hud_max_pct(const std::string &backend)
+{
+    return backend == "id8" ? kId8HudMaxPct : kHudMaxPct;
+}
+
 /* Why always_packed does not apply to a layer (MapFeed::unpacked_why_). */
 const char *const kOddSize = "its size is not a multiple of 4";
 const char *const kNotTaken = "the cluster renderer does not take it";
@@ -39,7 +46,7 @@ const char *const kNotTaken = "the cluster renderer does not take it";
 }  // namespace
 
 MapFeed::MapFeed(const FeedConfig &cfg)
-    : cfg_(cfg), client_("waze-on-cluster", cfg.socket), placed_x_(cfg.hud_offset_x), placed_y_(cfg.hud_offset_y)
+    : cfg_(cfg), tex_w_(cfg.video.w), tex_h_(cfg.video.h), client_("waze-on-cluster", cfg.socket), placed_x_(cfg.hud_offset_x), placed_y_(cfg.hud_offset_y)
 {
     client_.on_ready = [this] {
         connected_ = true;
@@ -156,7 +163,11 @@ void MapFeed::make_layer()
     cr::VideoOptions vo = cfg_.video;
     scaling_ = false;
     const uint32_t sw = q.w & ~3u, sh = q.h & ~3u;
-    if (hosted()) {
+    const bool hosted_layout = hosted() && layout();
+    if (hosted_layout) {
+        /* A layout's picture, hosted: all of it in the host's rect */
+        q = crk::QuadRect{0, 0, host_.w, host_.h};
+    } else if (hosted()) {
         /* Hosted: the part of the picture the host's src covers where the
          * map would be (q), where that part lands in the host's rect,
          * scaled on the head unit to at most that size. */
@@ -190,22 +201,34 @@ void MapFeed::make_layer()
             part_ = OutputPart{crop.x, crop.y, crop.w, crop.h, dw, dh};
         log_info("render: hosted on %s: the map's %ux%u at %u,%u, as %ux%u%s", host_.into.c_str(), crop.w,
                  crop.h, crop.x, crop.y, dw, dh, part_.set() ? ", made by VPP (hosted_vpp_scale)" : "");
-    } else if (cfg_.target == "hud" && cfg_.scale_down && (sw < cfg_.video.w || sh < cfg_.video.h) && sw >= 64 &&
-               sh >= 32 && sw <= cfg_.video.w && sh <= cfg_.video.h) {
-        q.x += (q.w - sw) / 2;
-        q.y += (q.h - sh) / 2;
-        q.w = sw;
-        q.h = sh;
-        vo.w = sw;
-        vo.h = sh;
+    } else if (cfg_.target == "hud" && cfg_.scale_down && hud_scales(sw, sh)) {
+        /* a layout's part for the HUD: at most its size */
+        const MapRect src = shown_part();
+        uint32_t dw = sw, dh = sh;
+        if (dw > src.w || dh > src.h) {
+            dw = src.w & ~3u;
+            dh = (uint32_t)((uint64_t)dw * sh / sw) & ~3u;
+        }
+        q.x += (q.w - dw) / 2;
+        q.y += (q.h - dh) / 2;
+        q.w = dw;
+        q.h = dh;
+        vo.w = dw;
+        vo.h = dh;
         scaling_ = true;
         shape_ = ScaleShape();
         shape_.w = cfg_.video.w;
         shape_.h = cfg_.video.h;
-        shape_.dw = sw;
-        shape_.dh = sh;
+        shape_.dw = dw;
+        shape_.dh = dh;
+        if (src.w != cfg_.video.w || src.h != cfg_.video.h) {
+            shape_.crop_x = src.x;
+            shape_.crop_y = src.y;
+            shape_.crop_w = src.w;
+            shape_.crop_h = src.h;
+        }
         shape_.level_bits = cfg_.scaled_level_bits;
-        shape_.radius = cfg_.hud_round_corners ? (sh / 12 > 6 ? sh / 12 : 6) : 0;
+        shape_.radius = cfg_.hud_round_corners ? (dh / 12 > 6 ? dh / 12 : 6) : 0;
         shape_.black = cfg_.hud_black_background;
     }
     /* a VPP-made picture is of no use to a layer of another part, or none */
@@ -237,15 +260,15 @@ void MapFeed::make_layer()
     /* marked as the hosted map, so a theme hosting it from its layers draws
      * it under them (an older renderer ignores the field) */
     lo_.hosted = hosted() ? cfg_.target : std::string();
-    lo_.x = (int)q.x;
-    lo_.y = (int)q.y;
+    lo_.x = hosted_layout ? host_.x : (int)q.x;
+    lo_.y = hosted_layout ? host_.y : (int)q.y;
     lo_.w = q.w;
     lo_.h = q.h;
     lo_.visible = live_ && !frozen_ && picture_ == Picture::Shown;
     layer_ = client_.video(lo_, vo);
     if (hosted())
         target_size(client_.targets, host_.into, &tw, &th);
-    log_info("render: map layer on %s (%ux%u), quad %ux%u at %u,%u%s%s", lo_.target.c_str(), tw, th, q.w, q.h, q.x, q.y,
+    log_info("render: map layer on %s (%ux%u), quad %ux%u at %d,%d%s%s", lo_.target.c_str(), tw, th, q.w, q.h, lo_.x, lo_.y,
              part_.set() ? ", the part made to it by VPP on the GPU"
              : scaling_  ? ", the frame scaled to it on the head unit"
                          : "",
@@ -253,7 +276,8 @@ void MapFeed::make_layer()
     sync_card();
 }
 
-void MapFeed::set_card(const std::vector<uint8_t> *rgba, unsigned w, unsigned h, int x, int y)
+void MapFeed::set_card(const std::vector<uint8_t> *rgba, unsigned w, unsigned h, int x, int y,
+                       unsigned size_pct, bool bottom_anchor)
 {
     card_refused_ = false;
     if (!rgba || !w || !h || rgba->size() != (size_t)w * h * 4) {
@@ -296,18 +320,23 @@ void MapFeed::set_card(const std::vector<uint8_t> *rgba, unsigned w, unsigned h,
     card_h_ = h;
     card_x_ = x;
     card_y_ = y;
+    card_size_pct_ = size_pct;
+    card_bottom_anchor_ = bottom_anchor;
     sync_card();
 }
 
 void MapFeed::sync_card()
 {
     /* only over a map shown at its picture's size on a cluster target of
-     * the feed's own (the card's place is in the picture's pixels), and
-     * only while that map is shown and its video live: not before its
-     * first frame, stalled or refused. Otherwise no layer at all. */
+     * the feed's own (the card's place is in the picture's pixels), or at
+     * the place its host gives the card, and only while that map is shown
+     * and its video live: not before its first frame, stalled or refused.
+     * Otherwise no layer at all. */
     const bool live = lo_.visible && layer_state_ != "stalled" && layer_state_ != "error" && layer_state_ != "hidden";
-    const bool want = !card_px_.empty() && !card_refused_ && layer_ && live && !hosted() && !scaling_ &&
-                      cfg_.target != "hud" && lo_.w == cfg_.video.w && lo_.h == cfg_.video.h;
+    const bool placed = hosted() ? host_.card_w && (host_.card_bottom || !card_bottom_anchor_) &&
+                                       layer_state_ != "waiting"
+                                 : !scaling_ && !layout() && lo_.w == cfg_.video.w && lo_.h == cfg_.video.h;
+    const bool want = !card_px_.empty() && !card_refused_ && layer_ && live && placed && cfg_.target != "hud";
     if (!want || (card_layer_ && card_lo_.target != lo_.target)) {
         if (card_layer_)
             client_.drop(card_layer_);
@@ -330,11 +359,28 @@ void MapFeed::sync_card()
     lo.y = lo_.y + card_y_;
     lo.w = card_w_;
     lo.h = card_h_;
+    // Keep the horizontal centre and the edge nearest the cluster frame fixed.
+    lo.sx = lo.sy = card_size_pct_ / 100.0f;
+    lo.pivot = true;
+    lo.px = card_w_ / 2.0f;
+    lo.py = card_bottom_anchor_ ? card_h_ : 0;
+    lo.hosted = lo_.hosted;
+    if (hosted()) {
+        /* at most as wide as the host's place, and inside its rect */
+        const int half = (card_w_ + 1) / 2;
+        lo.sx = lo.sy = std::min({lo.sx, host_.card_w / (2.0f * half), host_.h / (float)card_h_});
+        const int tall = std::min((int)std::ceil(card_h_ * lo.sy), (int)host_.h);
+        lo.x = host_.card_x - half;
+        lo.px = half;
+        lo.y = card_bottom_anchor_ ? std::max(host_.card_bottom, host_.y + tall) - (int)card_h_
+                                   : std::min(host_.card_top, host_.y + (int)host_.h - tall);
+    }
     if (!card_layer_) {
         cr::ImageOptions io;
         io.w = card_w_;
         io.h = card_h_;
         io.fps = 5;
+        io.bilinear = true;   /* scaled by the owner's size */
         card_layer_ = client_.image(lo, io);
         if (!card_layer_) {
             card_refused_ = true;
@@ -345,7 +391,7 @@ void MapFeed::sync_card()
         log_info("render: turn card on %s, %ux%u at %d,%d", lo.target.c_str(), lo.w, lo.h, lo.x, lo.y);
         return;
     }
-    if (lo.x != card_lo_.x || lo.y != card_lo_.y) {
+    if (lo.x != card_lo_.x || lo.y != card_lo_.y || lo.sx != card_lo_.sx || lo.py != card_lo_.py) {
         card_lo_ = lo;
         client_.set(card_layer_, lo);
     }
@@ -362,8 +408,18 @@ void MapFeed::set_host(const cr::Host &h)
 {
     if (h == host_)
         return;
+    cr::Host map = h;   /* the host's, but for the card's place */
+    map.card_x = host_.card_x;
+    map.card_top = host_.card_top;
+    map.card_bottom = host_.card_bottom;
+    map.card_w = host_.card_w;
+    const bool card_only = map == host_;
     host_ = h;
-    host_unusable_ = remake_ = false;
+    if (card_only) {
+        sync_card();   /* the map stays as it is */
+        return;
+    }
+    host_unusable_ = remake_ = card_refused_ = false;
     part_ = OutputPart();   /* the next layer's, if any */
     if (!hosted())
         log_info("render: %s is not hosted any more: the map on its own target", cfg_.target.c_str());
@@ -371,6 +427,42 @@ void MapFeed::set_host(const cr::Host &h)
         log_info("render: %s hosted on %s at %ux%u+%d+%d%s", cfg_.target.c_str(), h.into.c_str(), h.w, h.h,
                  h.x, h.y, h.shown ? "" : ", hidden there: nothing sent");
     remake_layer();
+}
+
+MapRect MapFeed::shown_part() const
+{
+    if (cfg_.target == "hud" && hud_part_.set() && hud_part_.x + hud_part_.w <= cfg_.video.w &&
+        hud_part_.y + hud_part_.h <= cfg_.video.h)
+        return MapRect{hud_part_.x, hud_part_.y, hud_part_.w, hud_part_.h};
+    return MapRect{0, 0, cfg_.video.w, cfg_.video.h};
+}
+
+void MapFeed::set_frame_size(uint32_t w, uint32_t h, const HudPart &hud)
+{
+    const HudPart part = cfg_.target == "hud" ? hud : HudPart();
+    if (w == cfg_.video.w && h == cfg_.video.h) {
+        if (part != hud_part_) {
+            hud_part_ = part;
+            log_info("render: the HUD shows the layout's %ux%u at %u,%u", part.w, part.h, part.x, part.y);
+            remake_layer();
+        }
+        return;
+    }
+    hud_part_ = part;
+    log_info("render: the map's frames %ux%u (%s): its layer made again for them", w, h,
+             w == tex_w_ && h == tex_h_ ? "the map's own" : "a layout's");
+    cfg_.video.w = w;
+    cfg_.video.h = h;
+    /* nothing of the size before goes to the new layer */
+    held_.clear();
+    held_new_ = elsewhere_ = in_worker_ = false;
+    held_part_ = OutputPart();
+    if (layer_) {
+        client_.drop(layer_);
+        layer_ = 0;
+    }
+    if (client_.connected())
+        make_layer();
 }
 
 void MapFeed::remake_layer()
@@ -384,6 +476,17 @@ void MapFeed::remake_layer()
         make_layer();
 }
 
+/* The HUD's quad of sw x sh (multiples of 4) takes the frame scaled: the
+ * whole frame when it is smaller than it, or always a layout's part. */
+bool MapFeed::hud_scales(uint32_t sw, uint32_t sh) const
+{
+    if (sw < 64 || sh < 32)
+        return false;
+    if (shown_part().w != cfg_.video.w || shown_part().h != cfg_.video.h)
+        return true;
+    return (sw < cfg_.video.w || sh < cfg_.video.h) && sw <= cfg_.video.w && sh <= cfg_.video.h;
+}
+
 /* Where the map goes on a target of tw x th: the kit's fitted rect, or on
  * the HUD with a size set (or the F Series HUD's 480x240), that width (the
  * picture's shape kept, at most the HUD's height), centred; on the HUD then
@@ -392,17 +495,24 @@ crk::QuadRect MapFeed::quad(uint32_t tw, uint32_t th) const
 {
     if (cfg_.target != "hud" || !cfg_.video.w || !cfg_.video.h)
         return crk::map_quad(tw, th, cfg_.video.w, cfg_.video.h);
+    /* the shape of what the HUD shows: the frame, or a layout's part of it */
+    const MapRect src = shown_part();
     crk::QuadRect q;
+    /* iDrive 8's HUD scene is the HUD's map box itself: a default of its
+     * own, not the kit's fitted box */
     const bool f_series = tw == kFSeriesHudWidth && th == kFSeriesHudHeight;
-    const unsigned pct = !cfg_.hud_width_pct && f_series ? kHudStandardPct : cfg_.hud_width_pct;
+    const unsigned max = hud_max_pct(client_.backend);
+    const unsigned pct = cfg_.hud_width_pct ? cfg_.hud_width_pct
+                         : client_.backend == "id8" ? kId8HudStandardPct
+                         : f_series ? kHudStandardPct : 0;
     if (!pct) {
-        q = crk::map_quad(tw, th, cfg_.video.w, cfg_.video.h);
+        q = crk::map_quad(tw, th, src.w, src.h);
     } else {
-        uint64_t w = (uint64_t)tw * (pct > kHudMaxPct ? kHudMaxPct : pct) / 100;
-        uint64_t h = (w * cfg_.video.h + cfg_.video.w / 2) / cfg_.video.w;
+        uint64_t w = (uint64_t)tw * (pct > max ? max : pct) / 100;
+        uint64_t h = (w * src.h + src.w / 2) / src.w;
         if (h > th) {
             h = th;
-            w = (h * cfg_.video.w + cfg_.video.h / 2) / cfg_.video.h;
+            w = (h * src.w + src.h / 2) / src.h;
         }
         q = crk::QuadRect{(uint32_t)((tw - w) / 2), (uint32_t)((th - h) / 2), (uint32_t)w, (uint32_t)h};
     }
@@ -829,6 +939,8 @@ FeedStatus MapFeed::status(const std::string &decode, const std::string &stream)
     s.guide_hold = cfg_.guide_hold;
     auto g = client_.guide_disabled.find(cfg_.target);
     s.guide_disabled = client_.connected() && g != client_.guide_disabled.end() && g->second;
+    s.hud_max_pct = client_.connected() ? hud_max_pct(client_.backend) : 0;
+    s.hud_standard_pct = client_.connected() && client_.backend == "id8" ? kId8HudStandardPct : 0;
     s.disabled = disabled();
     char cap[96] = "";
     if (cap_kb_ && cap_kb_ < max_kb_)

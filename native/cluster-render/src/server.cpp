@@ -478,7 +478,7 @@ bool layer_params(const cr::Json &j, LayerParams *p, std::string *err)
     n.pivot_y = n.pivot_y || j.count("py");
     struct Flag { const char *key; bool *field; } flags[] = {
         {"visible", &n.visible}, {"exclusive", &n.exclusive}, {"prewarm", &n.prewarm}, {"preload", &n.preload},
-        {"contend", &n.contend}, {"guide_hold", &n.guide_hold}, {"yield", &n.yield}};
+        {"contend", &n.contend}, {"guide_hold", &n.guide_hold}, {"yield", &n.yield}, {"remember", &n.remember}};
     for (const Flag &f : flags) {
         v = *f.field ? 1 : 0;
         if (!num(j, f.key, 0, 1, &v, err)) return false;
@@ -1326,6 +1326,8 @@ void Server::on_json(Client &c, const std::string &body, int64_t now_ms)
                                  {"samplers", "1"},
                                  {"host_layers", "1"},
                                  {"host_hide", "1"},
+                                 {"host_layout", "1"},
+                                 {"host_card", "1"},
                                  {"fresh_ms", "1"},
                                  {"canvas", "1"},
                                  {"curves", "1"},
@@ -1955,6 +1957,27 @@ void Server::op_host(Client &c, uint32_t ref, const cr::Json &j)
             refuse(err);
             return;
         }
+    /* the place the hosting app gives the producer's turn card (PROTOCOL.md
+     * "The host's turn card") */
+    static const char *const card_keys[] = {"card_x", "card_top", "card_w", "card_bottom"};
+    double cv[4] = {0, 0, 0, 0};
+    for (size_t i = 0; i < 4; i++)
+        if (!num(j, card_keys[i], 0, 65535, &cv[i], &err)) {
+            refuse(err);
+            return;
+        }
+    const size_t card = j.count("card_x") + j.count("card_top") + j.count("card_w");
+    if (card != 3 && (card || j.count("card_bottom"))) {
+        refuse("card_x, card_top, card_w go together, card_bottom only with them (none: no turn card)");
+        return;
+    }
+    /* the hosting app's name for the picture it wants there, only carried
+     * (PROTOCOL.md "host", layout) */
+    const std::string layout = str(j, "layout");
+    if (!layout.empty() && !valid_layout(layout)) {
+        refuse("layout must be <owner>/<name>: a-z, 0-9 and . _ - (owner up to 64, name up to 32)");
+        return;
+    }
     /* the optional mask (PROTOCOL.md "host"): 1 fades the picture out along the dials */
     double mask = 0, feather = VideoEdge::kFeather;
     if (!num(j, "mask_mode", 0, 1, &mask, &err) || !num(j, "mask_feather", 28, 160, &feather, &err)) {
@@ -1968,6 +1991,7 @@ void Server::op_host(Client &c, uint32_t ref, const cr::Json &j)
         return;
     }
     Host h;
+    h.layout = layout;
     h.rect = Rect{(int32_t)v[0], (int32_t)v[1], (uint32_t)v[2], (uint32_t)v[3]};
     h.src = Rect{(int32_t)v[4], (int32_t)v[5], (uint32_t)v[6], (uint32_t)v[7]};
     h.shown = v[8] != 0;
@@ -1977,6 +2001,14 @@ void Server::op_host(Client &c, uint32_t ref, const cr::Json &j)
     h.edge.fade = (uint32_t)ev[2];
     h.edge.dim = (uint32_t)ev[3];
     h.edge.blur = (uint32_t)ev[4];
+    h.card.x = (int32_t)cv[0];
+    h.card.top = (int32_t)cv[1];
+    h.card.w = (uint32_t)cv[2];
+    h.card.bottom = (int32_t)cv[3];
+    if (h.card.w && !h.card.within(h.rect)) {
+        refuse("the turn card's place must lie within the host's x, y, w, h");
+        return;
+    }
     h.edge.mask = (uint32_t)mask;
     h.edge.feather = (uint32_t)feather;
     if (from_layers ? !comp_->host_layers(c.id, into, hosted, h, &err) : !comp_->host(c.id, scene, hosted, h, &err)) {
@@ -2007,6 +2039,28 @@ void Server::op_unhost(Client &c, uint32_t ref, const cr::Json &j)
              str(j, "target").c_str());
 }
 
+/* <owner>/<name>: owner ^[a-z0-9][a-z0-9._-]{0,63}$, name ^[a-z0-9][a-z0-9_-]{0,31}$
+ * (PROTOCOL.md "host", layout). */
+bool Server::valid_layout(const std::string &s)
+{
+    const size_t slash = s.find('/');
+    if (slash == std::string::npos || slash == 0 || slash > 64 || s.size() - slash - 1 < 1 ||
+        s.size() - slash - 1 > 32)
+        return false;
+    auto alnum = [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'); };
+    for (size_t i = 0; i < s.size(); i++) {
+        const char c = s[i];
+        const bool first = i == 0 || i == slash + 1;
+        if (i == slash)
+            continue;
+        if (alnum(c))
+            continue;
+        if (first || !(c == '_' || c == '-' || (c == '.' && i < slash)))
+            return false;
+    }
+    return true;
+}
+
 std::string Server::layer_host_text(int hosted, uint64_t owner) const
 {
     auto it = comp_->layer_hosts().find(std::make_pair(hosted, owner));
@@ -2019,6 +2073,9 @@ std::string Server::layer_host_text(int hosted, uint64_t owner) const
                   slots_->targets()[hosted].name.c_str(), slots_->targets()[lh.into].name.c_str(), h.rect.w,
                   h.rect.h, h.rect.x, h.rect.y, h.src.w, h.src.h, h.src.x, h.src.y, h.shown ? "" : ", not shown");
     std::string text = b;
+    if (!h.layout.empty())
+        text += ", layout " + h.layout;
+    text += h.card.text();
     if (h.edge.on()) {
         std::snprintf(b, sizeof b, ", its edge %u up and %u down (fade %u, dim %u, blur %u)", h.edge.top,
                       h.edge.bottom, h.edge.fade, h.edge.dim, h.edge.blur);
@@ -2349,18 +2406,27 @@ void Server::report(int64_t now_ms)
         for (const Compositor::Hosted &x : comp_->hosts()) {
             const Host &h = x.host;
             const std::string &name = slots_->targets()[x.target].name;
-            hosts_[name] = cr::json_object({{"ev", cr::json_quote("host")},
-                                            {"target", cr::json_quote(name)},
-                                            {"into", cr::json_quote(slots_->targets()[x.into].name)},
-                                            {"shown", h.shown ? "1" : "0"},
-                                            {"x", std::to_string(h.rect.x)},
-                                            {"y", std::to_string(h.rect.y)},
-                                            {"w", std::to_string(h.rect.w)},
-                                            {"h", std::to_string(h.rect.h)},
-                                            {"src_x", std::to_string(h.src.x)},
-                                            {"src_y", std::to_string(h.src.y)},
-                                            {"src_w", std::to_string(h.src.w)},
-                                            {"src_h", std::to_string(h.src.h)}});
+            std::vector<std::pair<std::string, std::string>> kv = {
+                {"ev", cr::json_quote("host")},
+                {"target", cr::json_quote(name)},
+                {"into", cr::json_quote(slots_->targets()[x.into].name)},
+                {"shown", h.shown ? "1" : "0"},
+                {"x", std::to_string(h.rect.x)},
+                {"y", std::to_string(h.rect.y)},
+                {"w", std::to_string(h.rect.w)},
+                {"h", std::to_string(h.rect.h)},
+                {"src_x", std::to_string(h.src.x)},
+                {"src_y", std::to_string(h.src.y)},
+                {"src_w", std::to_string(h.src.w)},
+                {"src_h", std::to_string(h.src.h)},
+                {"layout", cr::json_quote(h.layout)}};
+            if (h.card.w)
+                kv.insert(kv.end(), {{"card_x", std::to_string(h.card.x)},
+                                     {"card_top", std::to_string(h.card.top)},
+                                     {"card_w", std::to_string(h.card.w)}});
+            if (h.card.w && h.card.bottom)
+                kv.push_back({"card_bottom", std::to_string(h.card.bottom)});
+            hosts_[name] = cr::json_object(kv);
         }
     }
     /* others_fps (PROTOCOL.md): who holds the others' videos, logged as it

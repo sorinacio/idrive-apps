@@ -34,6 +34,14 @@
  * byte. A file without those entries and numbers, with a key twice, or
  * that is not JSON is refused (check).
  *
+ * Wide (the cluster map's layouts, PATCH.md "Android Auto's cluster map
+ * layouts"): the same UI, safe area and density at the same place in a
+ * 1920x1080 stream (WIDE), the margins the rest of it. aapd gives the phone
+ * the margins as the codec size less the viewport and its offset, and the
+ * content insets from the viewport (WIDTH/HEIGHT_TARGET_VIEWPORT), so the
+ * phone draws the same UI as in the 1280x720 stream; the layouts move the
+ * margins and insets in the session from there.
+ *
  * Node 8 on the unit, no dependencies. */
 'use strict';
 
@@ -55,6 +63,21 @@ var GEOMETRY = {
     hidden: { codec: STREAM, ui: { x: 0, y: 0, w: 1280, h: 720 }, safe: { x: 336, y: 0, w: 592, h: 672 } },
 };
 var SLOT = { w: 1088, h: 480 };
+var WIDE = { w: 1920, h: 1080 };
+
+/* The geometry for a card, in the wide stream or not. */
+function geometry(card, wide) {
+    var g = GEOMETRY[card];
+    return wide ? { codec: WIDE, ui: g.ui, safe: g.safe } : g;
+}
+
+/* The map's layout (woc/map) for card and dpi, in the wide stream: the
+ * stream, the UI, the safe area and the render's crop (srcCrop's rect), in
+ * the stream's pixels. */
+function mapLayout(card, dpi) {
+    var g = geometry(card, true), m = /^\d+x\d+:(\d+),(\d+),(\d+),(\d+)$/.exec(srcCrop(card, dpi));
+    return { stream: WIDE, ui: g.ui, safe: g.safe, crop: { x: +m[1], y: +m[2], w: +m[3], h: +m[4] } };
+}
 
 /* The rows the crop cuts off the top with the card hidden: the card's
  * bottom edge is about 0.62 x dpi rows down, so at least the shown layout's
@@ -80,7 +103,8 @@ function srcCrop(card, dpi) {
 function numberSpans(text, unique) {
     var spans = {}, keys = {};
     var i = 0;
-    function ws() { while (i < text.length && /\s/.test(text[i])) i++; }
+    var space = /\s+/y;
+    function ws() { space.lastIndex = i; if (space.test(text)) i = space.lastIndex; }
     function str() {
         var start = ++i;
         while (text[i] !== '"') { if (text[i] === '\\') i++; i++; if (i >= text.length) throw new Error('unterminated string'); }
@@ -132,10 +156,11 @@ function numberSpans(text, unique) {
 
 function mm(px, dpi) { return Math.round(px / dpi * 25.4 * 1000) / 1000; }
 
-/* The values the edit at dpi and card sets, by key path, with the codec
- * definition at `codec`; with `fps`, its FRAME_RATE too. */
-function wanted(codec, dpi, card, fps) {
-    var g = GEOMETRY[card], w = {};
+/* The values the edit at dpi and card (wide: in the 1920x1080 stream) sets,
+ * by key path, with the codec definition at `codec`; with `fps`, its
+ * FRAME_RATE too. */
+function wanted(codec, dpi, card, fps, wide) {
+    var g = geometry(card, wide), w = {};
     if (fps) w[codec + 'FRAME_RATE'] = fps;
     w[codec + 'CODEC_WIDTH'] = g.codec.w;
     w[codec + 'CODEC_HEIGHT'] = g.codec.h;
@@ -157,9 +182,23 @@ function wanted(codec, dpi, card, fps) {
     return w;
 }
 
+/* Status, restore and plan compare the same original and edited texts.
+ * Keep only these two parsed layouts. The spans are private and read-only.
+ * Non-unique parsing for undo must never supply a layout for an edit. */
+var recent = [];
+function layout(text) {
+    for (var i = 0; i < recent.length; i++) if (recent[i].text === text) return recent[i].layout;
+    var l = parseLayout(text);
+    if (!l.err && typeof text === 'string' && text.length <= 65536) {
+        recent.unshift({ text: text, layout: l });
+        if (recent.length > 2) recent.pop();
+    }
+    return l;
+}
+
 /* The number spans, the 12.3 codec definition's key path and its name of
  * a text: { spans, codec, name } or { err }. */
-function layout(text) {
+function parseLayout(text) {
     var spans, k;
     try { spans = numberSpans(text, true); k = (JSON.parse(text).SCREENS || {}).KOMBI_DISPLAY; } catch (e) { return { err: 'not JSON (' + e.message + ')' }; }
     var sup = k && k.CODEC_SUPPORTED && k.CODEC_SUPPORTED[SIZE];
@@ -188,16 +227,16 @@ function unset(text) {
 /* Why the text cannot be edited, or null. */
 function check(text) { return layout(text).err || null; }
 
-/* The original's text edited for dpi and card, at CLUSTER_FPS where its
- * codec definition has a FRAME_RATE (and `stockFps` is not set: the edit
- * earlier releases wrote, which left it as it was), or throws why it
- * cannot be. */
-function transform(text, dpi, card, stockFps) {
+/* The original's text edited for dpi and card (wide: in the 1920x1080
+ * stream), at CLUSTER_FPS where its codec definition has a FRAME_RATE (and
+ * `stockFps` is not set: the edit earlier releases wrote, which left it as
+ * it was), or throws why it cannot be. */
+function transform(text, dpi, card, stockFps, wide) {
     if (DENSITIES.indexOf(dpi) < 0) throw new Error('density ' + dpi + ' is not ' + DENSITY_MIN + '-' + DENSITY_MAX + ' in steps of ' + DENSITY_STEP);
     if (CARDS.indexOf(card) < 0) throw new Error('card ' + card + ' is not one of ' + CARDS.join(', '));
     var l = layout(text);
     if (l.err) throw new Error(l.err);
-    return setNumbers(text, l.spans, wanted(l.codec, dpi, card, stockFps ? 0 : frameRate(l).fps));
+    return setNumbers(text, l.spans, wanted(l.codec, dpi, card, stockFps ? 0 : frameRate(l).fps, !!wide));
 }
 
 /* /etc/aapd.conf of MGU P18_23w44.2-1-3, aapd 22.39.3's: its SHA-256 and
@@ -227,22 +266,35 @@ function stockOriginal(text) {
     return out === text || edited(out, text) ? out : null;
 }
 
+function replaceNumbers(text, spans, keys, values) {
+    var parts = [], start = 0;
+    keys.sort(function (a, b) { return spans[a][0] - spans[b][0]; });
+    keys.forEach(function (k) {
+        parts.push(text.slice(start, spans[k][0]), values ? String(values[k]) : '#');
+        start = spans[k][1];
+    });
+    parts.push(text.slice(start));
+    return parts.join('');
+}
+
 /* `text` with each number at a key path of `w` replaced by its value in w
  * (a number, or a number's text written as it is). */
 function setNumbers(text, spans, w) {
     var keys = Object.keys(w);
-    keys.sort(function (a, b) { return spans[b][0] - spans[a][0]; });
-    var out = text;
-    keys.forEach(function (k) { out = out.slice(0, spans[k][0]) + String(w[k]) + out.slice(spans[k][1]); });
-    var check = numberSpans(out);
+    var out = replaceNumbers(text, spans, keys, w);
+    // The source passed strict layout validation. Keep the validated
+    // output for status and undo, which read back the same configuration.
+    var parsed = layout(out);
+    if (parsed.err) throw new Error(parsed.err);
+    var check = parsed.spans;
     keys.forEach(function (k) { if (check[k][2] !== Number(w[k])) throw new Error('edit of ' + k + ' did not take'); });
     return out;
 }
 
-/* {dpi, card, fps} of `cur` when it is the edit of `orig` at one of
+/* {dpi, card, fps, wide} of `cur` when it is the edit of `orig` at one of
  * DENSITIES and CARDS, else null: fps CLUSTER_FPS, or null for the edit
  * earlier releases wrote or a file without a FRAME_RATE, which keep the
- * original's frame rate. */
+ * original's frame rate; wide for the 1920x1080 stream. */
 function edited(orig, cur) {
     var lc = layout(cur);
     if (lc.err) return null;
@@ -251,9 +303,10 @@ function edited(orig, cur) {
     if (DENSITIES.indexOf(dpi) < 0) return null;
     var card = top === GEOMETRY.shown.safe.y ? 'shown' : top === GEOMETRY.hidden.safe.y ? 'hidden' : null;
     if (!card) return null;
+    var wide = lc.spans[lc.codec + 'CODEC_HEIGHT'][2] === WIDE.h;
     try {
-        if (transform(orig, dpi, card) === cur) return { dpi: dpi, card: card, fps: frameRate(lc).fps || null };
-        return transform(orig, dpi, card, true) === cur ? { dpi: dpi, card: card, fps: null } : null;
+        if (transform(orig, dpi, card, false, wide) === cur) return { dpi: dpi, card: card, fps: frameRate(lc).fps || null, wide: wide };
+        return !wide && transform(orig, dpi, card, true) === cur ? { dpi: dpi, card: card, fps: null, wide: false } : null;
     } catch (e) { return null; }
 }
 
@@ -264,12 +317,7 @@ function otherFile(cur, orig) {
     var a, b;
     try { a = numberSpans(cur); } catch (e) { return 'it is not JSON (' + e.message + ')'; }
     try { b = numberSpans(orig); } catch (e) { return 'its backup is not JSON (' + e.message + ')'; }
-    function masked(text, spans) {
-        var keys = Object.keys(spans).sort(function (x, y) { return spans[y][0] - spans[x][0]; }), out = text;
-        keys.forEach(function (k) { out = out.slice(0, spans[k][0]) + '#' + out.slice(spans[k][1]); });
-        return out;
-    }
-    if (masked(cur, a) !== masked(orig, b)) return 'its text differs outside the numbers';
+    if (replaceNumbers(cur, a, Object.keys(a)) !== replaceNumbers(orig, b, Object.keys(b))) return 'its text differs outside the numbers';
     var outside = Object.keys(a).filter(function (k) { return a[k][2] !== b[k][2] && k.indexOf(BLOCK) !== 0; });
     return outside.length ? outside[0] + ' differs' : null;
 }
@@ -278,4 +326,5 @@ module.exports = {
     GEOMETRY: GEOMETRY, DENSITIES: DENSITIES, DEFAULT_DPI: DEFAULT_DPI, CLUSTER_FPS: CLUSTER_FPS,
     DENSITY_MIN: DENSITY_MIN, DENSITY_MAX: DENSITY_MAX, DENSITY_STEP: DENSITY_STEP, CARDS: CARDS, DEFAULT_CARD: DEFAULT_CARD,
     SHIPPED: SHIPPED, check: check, transform: transform, edited: edited, unset: unset, stockOriginal: stockOriginal, otherFile: otherFile, srcCrop: srcCrop,
+    WIDE: WIDE, mapLayout: mapLayout,
 };

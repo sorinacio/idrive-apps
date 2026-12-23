@@ -39,8 +39,9 @@
 //!
 //! Every LOAD_MS it logs a load line (to the journal, which brings it back):
 //! the load averages, MemAvailable, the processes in D state and the TOP
-//! processes by CPU over the interval, by name and pid, and how long the
-//! sample took.
+//! processes by CPU over the interval (name, the app or service it belongs
+//! to, pid, percent of one CPU and resident memory), and how long the sample
+//! took.
 //!
 //! Every SAMPLE_MS it appends the sampler's lines (sampler.rs: the cluster
 //! stream, the car's Wi-Fi, CarPlay's and Android Auto's connections, the
@@ -74,9 +75,10 @@ const LINE_MAX: usize = 1024;
 const RATE: f64 = 256.0 * 1024.0;
 const PENDING_MAX: usize = 256 * 1024;
 const BOOT_S: f64 = 10.0;
-const TOP: usize = 5;
+const TOP: usize = 12;
 const PIDS_MAX: usize = 4096;
 const TICKS_PER_S: f64 = 100.0;
+const PAGE: f64 = 4096.0;
 const MARK: &str = "kept-last";
 const KEEP_READ: usize = 1024 * 1024;
 const WINDOW_S: f64 = 600.0;
@@ -781,13 +783,42 @@ fn to_fixed1(x: f64) -> String {
     format!("{}.{}", String::from_utf8(ip).unwrap(), d1)
 }
 
-/// the load line's sampler over PROC
-/// (at, [(key, name, pid, ticks)], processes in D state)
-type Sample = (f64, Vec<(String, String, String, f64)>, usize);
+#[derive(Clone)]
+struct Proc {
+    key: String,
+    name: String,
+    pid: String,
+    ticks: f64,
+    rss: f64,
+}
 
+/// (at, the processes, how many are in D state)
+type Sample = (f64, Vec<Proc>, usize);
+
+/// the load line's sampler over PROC, the apps' names from the deploy
+/// tool's state file (processes.js)
 struct LoadSampler {
     proc: String,
+    state: String,
     prev: Option<Sample>,
+}
+
+fn latin1(b: &[u8]) -> String {
+    b.iter().map(|&c| c as char).collect()
+}
+
+fn printable(s: &str) -> String {
+    s.chars().map(|c| if (c as u32) < 0x21 || (c as u32) > 0x7e { '_' } else { c }).collect()
+}
+
+/// The systemd unit (without ".service") a process's cgroup file names.
+fn service_of(cgroup: &str) -> Option<String> {
+    let path = cgroup.lines().find_map(|l| {
+        let mut f = l.splitn(3, ':');
+        let (id, ctrl, path) = (f.next()?, f.next()?, f.next()?);
+        (ctrl == "name=systemd" || (id == "0" && ctrl.is_empty())).then_some(path)
+    })?;
+    path.rsplit('/').find_map(|s| s.strip_suffix(".service").or_else(|| s.strip_suffix(".scope"))).filter(|s| !s.is_empty()).map(printable)
 }
 
 impl LoadSampler {
@@ -807,22 +838,45 @@ impl LoadSampler {
                 Ok(r) => r,
                 Err(_) => continue,
             };
-            let s: String = buf[..r].iter().map(|&c| c as char).collect();
+            let s = latin1(&buf[..r]);
             let (open, close) = match (s.find('('), s.rfind(')')) {
                 (Some(o), Some(c)) if c >= o => (o, c),
                 _ => continue,
             };
-            let f: Vec<&str> = s.get(close + 2..).unwrap_or("").splitn(21, ' ').take(20).collect();
+            let f: Vec<&str> = s.get(close + 2..).unwrap_or("").splitn(23, ' ').take(22).collect();
             n += 1;
             if f.first() == Some(&"D") {
                 d += 1;
             }
-            let name: String = s[open + 1..close].chars().map(|c| if (c as u32) < 0x21 || (c as u32) > 0x7e { '_' } else { c }).collect();
             let num = |k: usize| f.get(k).map(|x| js_number_of(x)).unwrap_or(f64::NAN);
             let start = f.get(19).copied().unwrap_or("undefined");
-            procs.push((format!("{}/{}", nm, start), name, nm.clone(), num(11) + num(12)));
+            procs.push(Proc {
+                key: format!("{}/{}", nm, start),
+                name: printable(&s[open + 1..close]),
+                ticks: num(11) + num(12),
+                rss: Some(num(21)).filter(|x| x.is_finite()).unwrap_or(0.0) * PAGE,
+                pid: nm,
+            });
         }
         Some((mono_ms(), procs, d))
+    }
+
+    /// The app each uid is, of the apps the deploy tool installed.
+    fn app_names(&self) -> HashMap<String, String> {
+        match Json::parse(&read_text(&self.state)).unwrap_or(Json::Undef).get("apps") {
+            Json::Obj(apps) => {
+                apps.iter().filter_map(|(id, a)| a.get("uid").num().filter(|u| *u > 0.0).map(|u| (js_number(u), printable(id)))).collect()
+            }
+            _ => HashMap::new(),
+        }
+    }
+
+    /// The app or the systemd unit a process belongs to, or "".
+    fn owner(&self, pid: &str, apps: &HashMap<String, String>) -> String {
+        let read = |f: &str| read_file(&format!("{}/{}/{}", self.proc, pid, f)).map(|b| latin1(&b)).unwrap_or_default();
+        let status = read("status");
+        let uid = status.lines().find_map(|l| l.strip_prefix("Uid:")).and_then(|l| l.split_whitespace().next());
+        uid.and_then(|u| apps.get(u).cloned()).or_else(|| service_of(&read("cgroup"))).unwrap_or_default()
     }
 
     fn line(&mut self) -> Option<String> {
@@ -834,15 +888,15 @@ impl LoadSampler {
             return None;
         }
         let secs = (cur.0 - prev.0) / 1000.0;
-        let before: HashMap<&str, f64> = prev.1.iter().map(|p| (p.0.as_str(), p.3)).collect();
-        let mut top: Vec<(&str, &str, f64)> = Vec::new();
+        let before: HashMap<&str, f64> = prev.1.iter().map(|p| (p.key.as_str(), p.ticks)).collect();
+        let mut top: Vec<(&Proc, f64)> = Vec::new();
         for p in &cur.1 {
-            let dt = p.3 - before.get(p.0.as_str()).copied().unwrap_or(0.0);
+            let dt = p.ticks - before.get(p.key.as_str()).copied().unwrap_or(0.0);
             if dt > 0.0 {
-                top.push((&p.1, &p.2, dt / TICKS_PER_S / secs * 100.0));
+                top.push((p, dt / TICKS_PER_S / secs * 100.0));
             }
         }
-        top.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+        top.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| b.0.rss.total_cmp(&a.0.rss)));
         let load = match read_file(&format!("{}/loadavg", self.proc)) {
             Ok(b) => utf8(&b).split(' ').take(3).collect::<Vec<_>>().join(" "),
             Err(_) => "?".into(),
@@ -856,7 +910,16 @@ impl LoadSampler {
             .filter(|d| !d.is_empty())
             .map(|d| format!("{} MiB", (d.parse::<f64>().unwrap_or(0.0) / 1024.0).round() as i64))
             .unwrap_or_else(|| "?".into());
-        let list: Vec<String> = top.iter().take(TOP).map(|(name, pid, pct)| format!("{}[{}] {}%", name, pid, to_fixed1(*pct))).collect();
+        let apps = self.app_names();
+        let list: Vec<String> = top
+            .iter()
+            .take(TOP)
+            .map(|(p, pct)| {
+                let own = self.owner(&p.pid, &apps);
+                let own = if own.is_empty() || own == p.name { String::new() } else { format!("({})", own) };
+                format!("{}{}[{}] {}% {}M", p.name, own, p.pid, to_fixed1(*pct), (p.rss / 1048576.0).round() as i64)
+            })
+            .collect();
         Some(format!("load {}; MemAvailable {}; D state {}; CPU over {} s: {}; sampled in {} ms", load, avail, cur.2, secs.round() as i64,
             if list.is_empty() { "none".into() } else { list.join(", ") }, (mono_ms() - t0).round() as i64))
     }
@@ -1251,7 +1314,7 @@ pub fn main() -> ! {
         warned: String::new(),
         keep_why: String::new(),
         last_keep: f64::NEG_INFINITY,
-        sampler: LoadSampler { proc, prev: None },
+        sampler: LoadSampler { proc, state: env("WOC_DEPLOY_STATE", "/var/opt/mgu-deploy/state.json"), prev: None },
         samples: Sampler::new(Roots::from_env()),
         sample_ring: Ring::named(&cfg_dir, "samples.log", SAMPLE_FILES, SAMPLE_FILE_MAX),
     };

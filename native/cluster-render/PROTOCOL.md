@@ -54,7 +54,7 @@ lacks.
 | `stop` | `ref`, `anim` |
 | `scene` | `ref`, `target`, `file`, `res`, `sha256`, `contend`, `layers`, `layers_order`, `over_order` ([below](#scene-files)); sent again with its ref, another file in place |
 | `edit` | `ref` (a scene), `lines` ([below](#scene-edits)) |
-| `host` | `ref` (a scene with `layers` 1) or `into` (a target this client's layers are on, [below](#hosting-from-layers)), `target`, `x`, `y`, `w`, `h`, `src_x`, `src_y`, `src_w`, `src_h`, `shown`; optional `edge_top`, `edge_bottom`, `edge_fade`, `edge_dim`, `edge_blur`, `mask_mode`, `mask_feather` ([below](#hosting-another-target)) |
+| `host` | `ref` (a scene with `layers` 1) or `into` (a target this client's layers are on, [below](#hosting-from-layers)), `target`, `x`, `y`, `w`, `h`, `src_x`, `src_y`, `src_w`, `src_h`, `shown`; optional `edge_top`, `edge_bottom`, `edge_fade`, `edge_dim`, `edge_blur`, `mask_mode`, `mask_feather` ([below](#hosting-another-target)), `layout` ([below](#the-hosts-layout)), `card_x`, `card_top`, `card_w`, `card_bottom` ([below](#the-hosts-turn-card)) |
 | `unhost` | `ref` or `into`, `target`: that host of `target` ends; to a service whose hello has `host_layers` 1 |
 | `cutout` | `target`, `id` (0-255, default 0), `x`, `y`, `w`, `h`: none of the service's layers on the target draw inside the rect ([below](#cut-outs)); the same `id` again moves it; without `w` and `h`, or either 0, it goes; to a service whose hello has `cutout` 1 |
 | `drop` | `ref`: a layer, a scene, an asset no layer samples and no font is over (else refused: `asset in use`), a font no text layer draws from (else refused: `font in use`), a canvas nothing draws in or samples (else refused: `canvas in use`), or a value (its links undone) |
@@ -98,7 +98,7 @@ unturned, at its frame's size and at the even `x` and `y` at or left of and
 above its own. Such a `set` is refused at once when the videos would not
 fit once it takes effect.
 
-Layer fields (all optional):
+Layer fields for `layer` and `set` (all optional):
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -113,8 +113,9 @@ Layer fields (all optional):
 | `contend` | 0 | 1 retries the slot after the stock HMI takes it (2, 5, 10, 20, then every 30 s), and on a target that takes over from the stock HMI (`map`), takes it from the stock content; 0 waits until it is free |
 | `guide_hold` | 1 | on a target guide holds follow (`map`, iDrive 7): 0 keeps them released while this layer wants the target, so the stock HMI's turn box shows (README.md "Arbitration") |
 | `yield` | 1 | on a target with yield slots (`hud`; `map`, iDrive 7): 0 keeps the target shown over the stock HMI's pop-ups, and under its assisted driving view, while this layer wants it (README.md "Arbitration") |
+| `remember` | 0 | an iDrive 8 dynamic widget remembers its selection in each layout while any visible layer with this option is ready or prewarmed. Static-focus widgets ignore it. |
 | `others_fps` | 0 | 15-60: bandwidth for this client ([below](#bandwidth-for-a-layer)); 1-14 count as 15; 0: no request. Send it only to a service whose hello has `others_fps` 1 (an older one ignores it) |
-| `hosted` | empty | a producer's layer placed by a host of its target: that target's name (at most 32 characters), so a host from layers stacks it by its own layers ([below](#hosting-from-layers)); `""` clears it. A service whose hello has no `host_layers` 1 ignores it |
+| `hosted` | empty | a producer's layer placed by a host of its target: that target's name (at most 32 characters), so a host from layers stacks it by its own layers (a video, and an image where the host has a place for a turn card; [below](#hosting-from-layers)); `""` clears it. A service whose hello has no `host_layers` 1 ignores it |
 | `opacity` | 1 | 0-1, for video and image layers; drawn times the target's fade in and out |
 | `rotate` | 0 | video, image and effect layers: degrees clockwise about the pivot |
 | `sx`, `sy` | 1 | video, image and effect layers: scale about the pivot |
@@ -936,6 +937,74 @@ would cover the gauges waits for that hello. The client libraries send a
 host from layers' mask only to such a service, and a scene's host as it
 is.
 
+### The host's layout
+
+A host may name the picture it wants of the hosted producer in its rect:
+`layout`, a string `<owner>/<name>`, where `<owner>` matches
+`^[a-z0-9][a-z0-9._-]{0,63}$` and `<name>` `^[a-z0-9][a-z0-9_-]{0,31}$`
+(anything else is refused: `layout must be <owner>/<name>: ...`). The
+service never interprets it: it keeps it with the host, and the `host`
+event carries the live host's `layout` (empty with none) to every client,
+so the hosted producer serves that picture (Maps on cluster: its map
+layouts, `native/waze-on-cluster/README.md` "Map layouts"). Like every other
+field, it is part of the host: `host` sent again with another `layout` (or
+none) replaces it, and the event goes out again when it changes. The
+client libraries keep it with the host's message and send it again after a
+reconnect. A service whose hello has no `host_layout` 1 ignores it and its
+`host` events have no `layout`; a producer then serves its default picture.
+
+```
+{"op":"host","into":"panel","target":"map","x":0,"y":0,"w":1632,"h":720,
+ "layout":"my_app/wide"}
+```
+
+In the client libraries: `host.layout = "my_app/wide"` (C++,
+`takes_host_layout()`), `cr.host('panel', { ..., layout: 'my_app/wide' })`
+(JS, `cr.hostLayout`).
+
+### The host's turn card
+
+A host may give the hosted producer a place for its turn card (the next
+manoeuvre, drawn over the map), in the pixels of the host's target and
+inside its `x`, `y`, `w`, `h`: `card_x`, the card's centre; `card_top`, the
+upper edge of a card at the top; `card_w`, the most it may be wide; and,
+optional, `card_bottom`, the lower edge of a card at the bottom. The first
+three go together, `card_bottom` only with them (else refused); `card_w` 0
+or none is no place, `card_bottom` 0 or none no place at the bottom. A
+place not wholly inside the rect (`card_w` centred on `card_x`, either
+edge) is refused: `the turn card's place must lie within the host's x, y,
+w, h`.
+
+```
+{"op":"host","into":"panel","target":"map","x":700,"y":160,"w":560,"h":400,
+ "card_x":980,"card_top":176,"card_w":360,"card_bottom":550}
+```
+
+The service draws no card: it keeps the place with the host, and the `host`
+event carries the live host's `card_x`, `card_top`, `card_w` and, when
+given, `card_bottom` to every client (none of them without a place). The
+producer draws its card there, in an image layer on the host's target
+marked `hosted`. Maps on cluster scales it down to `card_w`, keeps it
+inside the rect, and leaves it to the driver's own setting whether there is
+a card and whether at the top or the bottom (at the top with no
+`card_bottom`); without a place it draws none while hosted.
+
+With a host from layers the card is drawn just over the hosted video, next
+to the host's own layers ([Stacking](#hosting-from-layers)). In a scene it
+has the producer's own `class` and `z` (Maps on cluster: `content`, 1), so
+the host's layers meant to be over it need a higher `z` or class `overlay`.
+
+`host` sent again with another place, or none, replaces it. A host that
+takes the place away may see the card at its own `class` and `z` for a
+moment, until the producer has dropped it. A service whose hello has no
+`host_card` 1 ignores the fields and its events never have them; the
+client libraries keep them with the host's message.
+
+In the client libraries: `host.card_x`, `card_top`, `card_w`, `card_bottom`
+(C++, `takes_host_card()`), `cr.host('panel', { ..., card_x: 980,
+card_top: 176, card_w: 360 })` (JS, `cr.hostCard`); sent when `card_w` is
+set.
+
 ### Hosting from layers
 
 A client that draws a target with layers only (a cluster theme on `panel`)
@@ -1004,8 +1073,11 @@ target's name, so the service knows it.
   it won over draws over both its own rect and this one: under the host's
   frame and readouts, over what is below
   (another client's lower layers, a scene file with `layers` 1). Their own
-  `class` and `z` do not count while they are hosted. Every other layer,
-  another client's video inside the rect included, keeps its place. A layer
+  `class` and `z` do not count while they are hosted. While the live host
+  has a place for a turn card ([above](#the-hosts-turn-card)), the
+  producer's images with that `hosted` are drawn there too, just over those
+  videos. Every other layer, another client's video inside the rect
+  included, keeps its place. A layer
   meant to be seen through the rect is cut out or transparent there. A
   producer that does not mark its layer (a waze-on-cluster that doesn't
   send `hosted`) is drawn in the rect at its own place in the stack, and
@@ -1041,9 +1113,9 @@ target's name, so the service knows it.
   misses the picture, or lands smaller than it draws, or the service
   refuses its layer there) keeps drawing on its own target until the host
   changes, so a host never leaves the picture nowhere; waze-on-cluster
-  does. This holds for a scene's host too: one whose part misses the
-  picture, or lands smaller than 64x32, shows the picture on its own
-  target.
+  does (another place for the turn card alone is no such change). This
+  holds for a scene's host too: one whose part misses the picture, or lands
+  smaller than 64x32, shows the picture on its own target.
 - **Known limits.** The service sees layers, not pixels. A client that
   draws a transparent effect or mesh over the theme, in a higher class, is
   taken as seen and can win on that `into`; the picture then shows at that
@@ -1151,7 +1223,7 @@ Every JSON message has `ev`.
 
 | ev | Fields | When |
 |---|---|---|
-| `hello` | `proto`, `backend` (`id7`, or `id8` on iDrive 8), `targets` (`map:1088x480,panel:1920x720,hud:800x480`, `hud:480x240` once the service has found the F Series HUD: then a client with anything on `hud` is closed and connects again, so lay out from each hello's sizes, README.md "Targets"; on iDrive 8 `map:874x749,hud:353x203,guide:702x213,widget:2240x896,popup:2240x896`, then any a drop-in adds, README.md "iDrive 8"), `repeat` (1: takes `repeat`), `always_packed` (1: takes a video layer's `always_packed`; absent from older services), `host_edge` (1: takes a `host`'s `edge_*`; absent from older services), `host_mask` (1: takes a `host`'s `mask_mode` and `mask_feather`, [Hosting another target](#hosting-another-target); absent from older services), `preload` (1: knows a layer's `preload`; absent from older services), `others_fps` (1: knows a layer's `others_fps`; absent from older services), `render_state` (1: takes the [render state](#render-state) fields), `samplers` (1: takes the [mipmaps and samplers](#mipmaps-and-samplers) fields), `host_layers` (1: takes `host` with `into`, `unhost` and a layer's `hosted`; absent from older services), `host_hide` (1: takes a host's `hide`, [Hosting from layers](#hosting-from-layers); absent from older services), `fresh_ms` (1: takes a video layer's `fresh_ms`; absent from older services), `canvas` (1: takes [canvases](#canvases) and the stencil fields), `curves` (1: takes the eased `interp`s, [above](#animations)), `nodes` (1: takes [pivots and parents](#part-hierarchies)), `draw` (1: takes [draw modes](#draw-modes-and-instances)), `instances` (1: takes instances above 1, [same place](#draw-modes-and-instances)), `cube` (1: takes [cube maps](#cube-maps)), `values` (1: takes [shared values](#shared-values)), `text` (1: takes [fonts and text layers](#text); 0 where the renderer refused their shaders; absent from older services), `shm_frames` (1: takes [shared frames](#shared-frames); absent from older services and off Linux), `scene_anim` (1: takes the [edit lines](#scene-edits) `--play` and `--skip`, the display able to play a file's animation sequences; 0 where it cannot; absent from older services), `over_order` (1: takes a `scene`'s `over_order`; absent from older services), `cutout` (1: takes [cut-outs](#cut-outs); 0 where the display can't cut layers (iDrive 8); absent from older services, which answer `unknown op`) | after the client's hello |
+| `hello` | `proto`, `backend` (`id7`, or `id8` on iDrive 8), `targets` (`map:1088x480,panel:1920x720,hud:800x480`, `hud:480x240` once the service has found the F Series HUD: then a client with anything on `hud` is closed and connects again, so lay out from each hello's sizes, README.md "Targets"; on iDrive 8 `map:874x749,hud:353x203,guide:702x213,widget:2240x896,popup:2240x896`, then any a drop-in adds, README.md "iDrive 8"), `repeat` (1: takes `repeat`), `always_packed` (1: takes a video layer's `always_packed`; absent from older services), `host_edge` (1: takes a `host`'s `edge_*`; absent from older services), `host_mask` (1: takes a `host`'s `mask_mode` and `mask_feather`, [Hosting another target](#hosting-another-target); absent from older services), `preload` (1: knows a layer's `preload`; absent from older services), `others_fps` (1: knows a layer's `others_fps`; absent from older services), `render_state` (1: takes the [render state](#render-state) fields), `samplers` (1: takes the [mipmaps and samplers](#mipmaps-and-samplers) fields), `host_layers` (1: takes `host` with `into`, `unhost` and a layer's `hosted`; absent from older services), `host_hide` (1: takes a host's `hide`, [Hosting from layers](#hosting-from-layers); absent from older services), `host_layout` (1: takes a host's `layout` and carries it in the `host` event, [The host's layout](#the-hosts-layout); absent from older services), `host_card` (1: takes a `host`'s `card_*` and carries them in the `host` event, [The host's turn card](#the-hosts-turn-card); absent from older services), `fresh_ms` (1: takes a video layer's `fresh_ms`; absent from older services), `canvas` (1: takes [canvases](#canvases) and the stencil fields), `curves` (1: takes the eased `interp`s, [above](#animations)), `nodes` (1: takes [pivots and parents](#part-hierarchies)), `draw` (1: takes [draw modes](#draw-modes-and-instances)), `instances` (1: takes instances above 1, [same place](#draw-modes-and-instances)), `cube` (1: takes [cube maps](#cube-maps)), `values` (1: takes [shared values](#shared-values)), `text` (1: takes [fonts and text layers](#text); 0 where the renderer refused their shaders; absent from older services), `shm_frames` (1: takes [shared frames](#shared-frames); absent from older services and off Linux), `scene_anim` (1: takes the [edit lines](#scene-edits) `--play` and `--skip`, the display able to play a file's animation sequences; 0 where it cannot; absent from older services), `over_order` (1: takes a `scene`'s `over_order`; absent from older services), `cutout` (1: takes [cut-outs](#cut-outs); 0 where the display can't cut layers (iDrive 8); absent from older services, which answer `unknown op`) | after the client's hello |
 | `layer` | `ref`, `state`, `reason` | the layer's state changed |
 | `target` | `target`, `state`, `holder`, `reason`, `retry_in_ms`, `rendering`, `guide_disabled`, `disabled` | a target's state changed |
 | `budget` | `cap_kb_per_s`, `max_kb_per_s`, `floor_kb_per_s`, `reason` | the upload cap changed |
@@ -1161,7 +1233,7 @@ Every JSON message has `ev`.
 | `error` | `op`, `ref`, `reason`; `line` for an edit line; `target` for a `host`, and `into` for one with `into` | a message was refused, or an edit line changed nothing |
 | `status` | `text` | after a status request; among its lines, one for each slot the KOMBI's latest reports name: `slot 0x203 status 2: 0x1000400 class 0 map 1, ...` (each row's content, class and map status) |
 | `hosting` | `target`, `into`, `state` (`live` or `waiting`), `reason` (waiting: why), `by` (the client whose host from layers is live in its place; else empty) | to a client with a host from layers, when its state or reason changes ([above](#hosting-from-layers)) |
-| `host` | `target`, `into` (the hosting scene's or layers' target; empty: `target` is not hosted any more), `shown`, `x`, `y`, `w`, `h`, `src_x`, `src_y`, `src_w`, `src_h` | after the client's hello for each hosted target, and to every client when a host comes, changes or ends ([above](#hosting-another-target)); the same for a scene's host and a host from layers |
+| `host` | `target`, `into` (the hosting scene's or layers' target; empty: `target` is not hosted any more), `shown`, `x`, `y`, `w`, `h`, `src_x`, `src_y`, `src_w`, `src_h`, `layout` (the host's; empty: none; absent from services whose hello has no `host_layout`); with a place for a turn card `card_x`, `card_top`, `card_w`, and `card_bottom` when given | after the client's hello for each hosted target, and to every client when a host comes, changes or ends ([above](#hosting-another-target)); the same for a scene's host and a host from layers |
 
 Layer states (a scene's too, [above](#scene-files)): `shown`; `waiting`
 (its target is not shown yet or is taken, an asset it samples is not
