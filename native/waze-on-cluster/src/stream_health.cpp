@@ -55,7 +55,7 @@ std::string StreamHealth::new_stream(int64_t now_ms, const char *source, uint16_
     return line;
 }
 
-std::string StreamHealth::frame(int64_t now_ms, uint16_t corrupted, bool after_loss)
+std::string StreamHealth::frame(int64_t now_ms, uint16_t corrupted, bool after_loss, bool keyframe)
 {
     if (corrupted)
         minute_.corrupted++;
@@ -69,6 +69,8 @@ std::string StreamHealth::frame(int64_t now_ms, uint16_t corrupted, bool after_l
                       (unsigned)corrupted);
         return line;
     }
+    if (!keyframe)
+        return std::string();
     state_ = Whole;
     if (!line_due(now_ms))
         return std::string();

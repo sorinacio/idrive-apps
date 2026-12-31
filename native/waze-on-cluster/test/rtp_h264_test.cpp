@@ -429,10 +429,10 @@ static void golden_with_gaps(const std::vector<Bytes> &pkts)
 
 /* The depacketiser into the settler, as the producer wires them: each
  * settled gap's outcome, and for each picture end whether it began after
- * the latest loss. */
+ * the latest loss and whether a keyframe came since that loss. */
 struct Settled {
     std::vector<int> outcomes;
-    std::vector<bool> after;
+    std::vector<bool> after, keyframe;
 };
 
 static Settled settle(const std::vector<Bytes> &pkts)
@@ -444,6 +444,7 @@ static Settled settle(const std::vector<Bytes> &pkts)
     const RtpH264::Sink sink = [&](const uint8_t *d, size_t n, bool eoa) {
         if (eoa) {
             out.after.push_back(gs.after_loss());
+            out.keyframe.push_back(gs.keyframe_after_loss());
             gs.au_end();
             return;
         }
@@ -478,6 +479,17 @@ static void gaps_settled(const std::vector<Bytes> &pkts)
                         rtp(5, 4000, false, kP)});
     CHECK(c.outcomes == std::vector<int>{GapSettler::Loss});
     CHECK((c.after == std::vector<bool>{false, true}));
+    CHECK((c.keyframe == std::vector<bool>{false, false}));
+
+    /* A keyframe after the loss, and every picture from it on; not one from
+     * before it, nor one whose own first slice the loss took. */
+    const Bytes idr = {0x25, 0xb8, 0x00}, idr2 = {0x25, 0x48, 0x00};
+    Settled d = settle({rtp(1, 1000, false, idr), rtp(3, 2500, false, kP), rtp(4, 4000, false, kP),
+                        rtp(5, 5500, false, kSps), rtp(6, 5500, false, kPps), rtp(8, 5500, false, idr2),
+                        rtp(9, 7000, false, kP), rtp(10, 8500, false, kSps), rtp(11, 8500, false, kPps),
+                        rtp(12, 8500, false, idr), rtp(13, 10000, false, kP), rtp(14, 11500, false, kP)});
+    CHECK((d.outcomes == std::vector<int>{GapSettler::Loss, GapSettler::Loss}));
+    CHECK((d.keyframe == std::vector<bool>{false, false, false, false, false, true, true}));
 }
 
 static void idle_au_flush()

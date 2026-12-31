@@ -1,0 +1,104 @@
+[1;37m20261230-18:02:21.844[0m | [1;33mWarn [0m | [1;36mRFRA[0m | PlatformTimePTP::GetClockId: failed to open /dev/ptp0 with error: No such file or directory
+W ramses_check: target panel: renderer subscription not observable: no RAMSES subscription line read since start; shown targets are not verified
+W ramses_check: INCIDENT target map lost: taken by the stock HMI, since-shown 4 s
+I ramses_check: target map: asking for scene 0x10004f0 2013 ms after its release, which the display confirmed
+I ramses_check: target map: its scene goes whole to the renderer again: 1325 KB charged to the upload budget
+I ramses_check: target map: parked behind stock in slot 0x100
+I ramses_check: target map: take-over 1 (1 since start): unmapping the stock HMI's 0x1000101 (class 0, map status 1) in slot 0x100 as the HMI; the next no sooner than 1.5 s; ours 0x10004f0; slot status 2: 0x1000101 class 0 map 1, 0x10004f0 class 0 map 3
+I ramses_check: target map: the stock HMI's 0x1000101 is mapped again, parked behind ours (map status 3, was 1); ours 0x10004f0; slot 0x100 status 2: 0x10004f0 class 0 map 1, 0x1000101 class 0 map 3
+I ramses_check: target map: shown, after 33 ms parked
+W ramses_check: INCIDENT target map back after 2112 ms, full request
+ok   the unit quad
+ok   the built-in effects compile
+ok   a video, an image and an effect layer (the effect compiled by glslang)
+ok   all shown
+     video: 54 sent, 29 unchanged, 0 within threshold, 7 superseded, 0 settled, 0 failed (0 refused), 9752 KB, 4 whole, 30 partial, 34 rects, 21 packed, 1 back to exact, 7 budget holds
+ok   whole, partial and packed writes all went
+ok   an exclusive alert suspends the rest
+ok   removed, and the order changed: back
+ok   the scene taken and published again: shown
+ok   every layer gone: both targets released
+ok   effects with every semantic, attribute and array compile
+ok   repeating and clamped buffers, written, sampled by one quad
+ok   etc2rgba and etc2rgb textures, sampled by one quad
+ok   a vec4 array uniform and a turn
+ok   mipmapped, mirrored, anisotropic buffers of every sampling, each level written
+ok   a level past the buffer's refused
+ok   an etc2rgba texture with every mip level
+ok   a chain of the wrong length refused
+ok   quads styled with every factor, operation, preset and a colour mask
+ok   perspective and orthographic views between quads: five passes
+ok   parts: geometry with every attribute, uniforms of every kind, a sampler, a pose
+ok   geometry lacking what the shader reads is refused
+ok   geometry replaced
+ok   animations of every property, linear and step, on quads, parts and cameras
+[1;37m20261230-18:02:22.094[0m | [1;31mError[0m | [1;36mRCLI[0m | Effect::findUniformInput: failed, uniform input 'u_none' could not be found in effect '
+ok   refused: a uniform the shader lacks, and one of another width, before anything is made
+ok   stopped, reordered
+ok   a camera changed, a view moved off the target
+ok   parts, views and quads dropped with their animations
+ok   hierarchy: a pivot, a part following it, posed and animated by a smooth curve
+ok   hierarchy: a pivot has no geometry
+ok   hierarchy: the follower's parent the pivot, as the library holds it
+ok   hierarchy: the pivot dropped, what followed it follows the view
+ok   hierarchy: a part following a drawn part
+ok   hierarchy: the drawn parent dropped, its follower follows the view
+ok   animations: all 16 dials shown with 1,009 keys each
+     a 10 Hz needle among 16 layers of 1,009-key animations: 0.01 ms a replacement with its flush, 136 key bytes a replacement
+ok   animations: a needle replaced 50 times among 16 animated layers makes its own keys each time
+ok   animations: a quad dropped with its animation playing makes no other again
+ok   animations: within the key allowance, three replacements made one a flush, the others due meanwhile
+ok   animations: a replacement waiting for the allowance, the old one playing on, nothing restored yet
+ok   animations: its old quad dropped while it waits, the replacement made on the new one
+ok   animations: stopped while a replacement waits, the old target restored once, nothing made
+ok   animations: 4,000 alternating replacements waiting, one restore held, none run
+ok   animations: the newest made, the restore run once and let go
+ok   animations: the newest back on the property that plays, nothing restored
+ok   animations: stopped and dropped
+ok   draw: every draw mode, 8 instances each, from a GLSL ES 3.00 effect
+ok   draw: an effect quad from GLSL ES 3.00 shaders
+ok   render state: every draw mode, cull mode, depth function, blend factor and operation, stencil function and operation and colour mask read back as set
+ok   render state: a new appearance reads triangles, back faces culled, depth less-or-equal and written, no stencil, every channel
+ok   samplers: as compiled: each of a list, a defined type, the branch taken (after an #else// comment too), a comment between
+ok   cube: RGBA8 and ETC2RGBA cube textures, sampled by a samplerCube
+ok   cube: faces of the wrong size refused
+[1;37m20261230-18:02:22.121[0m | [1;31mError[0m | [1;36mRCLI[0m | Appearance::set failed, value type does not match input data type
+[1;37m20261230-18:02:22.121[0m | [1;31mError[0m | [1;36mRCLI[0m | Appearance::set failed, value type does not match input data type
+I ramses_check: target panel: asking for scene 0x1000400 495 ms after its release, which the display confirmed
+I ramses_check: target panel: its scene goes whole to the renderer again: 42 KB charged to the upload budget
+W ramses_check: INCIDENT target panel lost: taken by the stock HMI, since-shown 2 s
+I ramses_check: target panel: asking for scene 0x1000400 561 ms after its release, which the display confirmed
+I ramses_check: target panel: its scene goes whole to the renderer again: 42 KB charged to the upload budget
+W ramses_check: INCIDENT target panel back after 627 ms, full request
+ok   cube: a cube texture on a sampler2D, and a 2D one on a samplerCube, refused by the library
+ok   values: a float and a vec3 a quad's and a part's uniforms follow, set, the float animated
+ok   values: a value of another type than the uniform refused
+ok   values: an array uniform refused
+     the library's uniforms: u_mvp u_near u_far u_lamp.k u_lamp.c u_unused
+ok   values: the second of a list of vec3s and a struct's float member, as the library reports them, linked
+ok   values: an unused uniform linked where the library reports it, else not there to link
+ok   values: its animation replaced
+ok   values: stopped, set again, unlinked
+ok   values: dropped, an animated one making no other animation again
+ok   text: its shaders compiled, a run of 256 glyphs made, a line of 64 written and drawn
+ok   text: a readout rewritten 20 times, a flush each, the run emptied
+ok   text: a second glyph buffer, or more glyphs than it holds, refused
+ok   text: the distance shader (GLSL ES 3.00) compiled, a run of it written and drawn
+ok   text: dropped with its buffers
+ok   canvases: made, quads and a view drawn in them
+ok   canvases: sampled on screen
+ok   canvases: one drawn once, drawn again
+ok   canvases: read back as made: colour buffers drawn in and sampled, a depth-stencil one only drawn in; the copy writes alpha, unblended
+ok   canvases: one drawn every frame disabled and enabled again
+ok   canvases: past every slot of render orders, a canvas made later still drawn after those made before
+ok   canvases: a quad in a canvas that is gone is refused
+ok   canvases: dropped with what is drawn in them
+ok   set the mesh colour
+ok   assets, a mesh layer with a lit cube, a turned needle and a clock effect
+ok   all shown
+ok   the cube's geometry replaced a second later
+ok   the panel taken and published again: assets, binds, parts and animations back
+ok   all gone: the panel released
+ok   nothing logged as an error
+[1;37m20261230-18:02:22.131[0m | [1;33mWarn [0m | [1;36mRCOM[0m | TCPConnectionSystem::~Participant(SM): shutdown failed: Transport endpoint is not connected
+all ok

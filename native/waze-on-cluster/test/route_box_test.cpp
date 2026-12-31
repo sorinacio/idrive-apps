@@ -307,7 +307,7 @@ int main()
         d.set_provider(1);
         d.set_box(Maneuver(), 1022);
         ok("guiding on a few ms after the box's first: the way out held", d.shown(5000) == out);
-        d.set_state(-1);
+        d.set_state(-1, 0);
         d.set_provider(-1);
         ok("the Guidance service gone: not known again, an empty box no card", d.shown(5000).kind == Maneuver::None);
         GuidedCard e;
@@ -322,22 +322,22 @@ int main()
         /* BMW's own navigation: guidanceState, the provider none */
         GuidedCard b;
         b.set_provider(0);
-        b.set_state(1);
+        b.set_state(1, 0);
         b.set_box(out, 1000);
         b.set_box(Maneuver(), 1022);
         ok("BMW's route calculating, the provider none: guiding, the way out held",
            b.guiding() == 1 && b.shown(1022 + 47000) == out);
-        b.set_state(2);
+        b.set_state(2, 0);
         b.set_box(right, 48000);
         b.set_box(Maneuver(), 50000);
         ok("BMW's route active: a turn held a moment", b.shown(50000 + GuidedCard::kGraceMs - 1) == right);
-        b.set_state(0);
+        b.set_state(0, 0);
         ok("BMW's route inactive, the provider none: not guiding, no card",
            b.guiding() == 0 && b.shown(50001).kind == Maneuver::None);
 
         /* a phone's guidance while BMW's own is inactive */
         GuidedCard a;
-        a.set_state(0);
+        a.set_state(0, 0);
         ok("guidanceState inactive alone: not guiding", a.guiding() == 0);
         a.set_provider(2);   /* Android Auto */
         a.set_box(out, 1000);
@@ -346,31 +346,54 @@ int main()
            a.guiding() == 1 && a.shown(5000) == out);
         a.set_provider(0);
         ok("Android Auto's guidance ended: not guiding, nothing held", a.guiding() == 0 && a.shown(5000).kind == Maneuver::None);
-        a.set_state(-1);
+        a.set_state(-1, 0);
         ok("guidanceState not known, the provider none: not guiding", a.guiding() == 0);
         a.set_provider(-1);
         ok("neither known: not known", a.guiding() == -1);
 
         /* BMW's own route, for the map stepping aside (MapFeeds::set_bmw_route) */
         GuidedCard r;
-        ok("nothing known: no BMW route", !r.bmw_route());
-        r.set_state(1);
-        ok("BMW's route calculating: not yet", !r.bmw_route());
-        r.set_state(2);
-        ok("guidanceState active, the provider not known: BMW's route", r.bmw_route());
+        ok("nothing known: no BMW route", !r.bmw_route(0));
+        r.set_state(1, 0);
+        ok("BMW's route calculating: not yet", !r.bmw_route(0));
+        r.set_state(2, 0);
+        ok("guidanceState active, the provider not known: BMW's route", r.bmw_route(0));
         r.set_provider(0);
-        ok("guidanceState active, the provider none: BMW's route", r.bmw_route());
+        ok("guidanceState active, the provider none: BMW's route", r.bmw_route(0));
         r.set_provider(1);
-        ok("a phone named as guiding: never BMW's route", !r.bmw_route());
+        ok("a phone named as guiding: never BMW's route", !r.bmw_route(0));
         r.set_provider(0);
-        r.set_state(0);
-        ok("BMW's route ended: none", !r.bmw_route());
+        r.set_state(0, 1000);
+        ok("inactive alone: BMW's route ends once it has lasted kRestartMs",
+           r.bmw_route(1000 + GuidedCard::kRestartMs - 1) && !r.bmw_route(1000 + GuidedCard::kRestartMs));
+        r.set_state(1, 3000);
+        ok("another route calculating after the end: not yet", !r.bmw_route(3000));
+        r.set_state(2, 6000);
+        /* a stop added, as a car sent it (2026-12-17) */
+        r.set_state(0, 10000);
+        bool away = r.bmw_route(10000);
+        r.set_state(1, 10000);
+        away = away && r.bmw_route(10000) && r.bmw_route(13400);
+        r.set_state(2, 13447);
+        ok("a stop added, inactive then calculating then active: BMW's route throughout", away && r.bmw_route(13447));
+        r.set_state(1, 20000);
+        r.set_state(0, 21000);
+        ok("cancelled while recalculating: ended", !r.bmw_route(21000 + GuidedCard::kRestartMs));
+        r.set_state(2, 30000);
+        r.set_state(1, 31000);
+        r.set_provider(1);
+        ok("a phone named while recalculating: ended at once", !r.bmw_route(31000));
+        r.set_provider(0);
+        ok("the phone's guidance over, BMW's still calculating: not yet", !r.bmw_route(31000));
+        r.set_state(2, 32000);
+        r.set_state(-1, 33000);
+        ok("the Guidance service gone: ended at once", !r.bmw_route(33000));
         GuidedCard p;
-        p.set_state(0);
+        p.set_state(0, 0);
         p.set_provider(1);
-        ok("CarPlay guiding, guidanceState inactive: no BMW route", !p.bmw_route());
+        ok("CarPlay guiding, guidanceState inactive: no BMW route", !p.bmw_route(0));
         p.set_provider(2);
-        ok("Android Auto guiding: no BMW route", !p.bmw_route());
+        ok("Android Auto guiding: no BMW route", !p.bmw_route(0));
     }
 
     ok("distance: metres for unit 4, kilometres for 1, none when blank",

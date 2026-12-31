@@ -3,6 +3,7 @@
 #include "dcsm27_port.h"
 
 #include <algorithm>
+#include <iterator>
 
 #include "log.h"
 #include "settings.h"
@@ -17,28 +18,44 @@ const int64_t kFocusReleaseRetryMs = 20;
 
 unsigned long long u(uint64_t v) { return (unsigned long long)v; }
 
+/* The communication centre a category belongs to, named by its first
+ * category; 0: none. */
+uint64_t centre_of(uint64_t category)
+{
+    switch (category) {
+    case 43100201:   /* Ca_ComCenter_IC */
+    case 43100211:   /* Ca_ComCenterShort_IC */
+        return 43100201;
+    case 43100202:   /* Ca_ComCenter_HUD */
+    case 43100212:   /* Ca_ComCenterShort_HUD */
+        return 43100202;
+    default:
+        return 0;
+    }
+}
+
 }  // namespace
 
-bool Dcsm27Port::offer(Content &c)
+bool Dcsm27Port::offer(Content &c, std::string *why)
 {
-    std::string why;
-    if (!wire_->offer(c.spec, &why)) {
+    if (!wire_->offer(c.spec, why)) {
         log_error("dcsm: offer of content %llu in category %llu refused: %s", u(c.spec.content), u(c.spec.slot),
-                  why.c_str());
-        answers_.push_back(Answer{c.spec.scene_id, true, "offer: " + why});
+                  why->c_str());
         return false;
     }
     log_info("dcsm: content %llu offered in category %llu (scene 0x%llx)", u(c.spec.content), u(c.spec.slot),
              u(c.spec.scene_id));
     c.phase = Phase::Offered;
-    answers_.push_back(Answer{c.spec.scene_id, false, ""});
+    c.passed_over = false;
     return true;
 }
 
 Dcsm27Port::Content *Dcsm27Port::offered(uint64_t content)
 {
     auto it = contents_.find(content);
-    return it == contents_.end() || it->second.phase == Phase::Stopping ? nullptr : &it->second;
+    if (it == contents_.end() || (it->second.phase != Phase::Offered && it->second.phase != Phase::Shown))
+        return nullptr;
+    return &it->second;
 }
 
 Dcsm27Port::Content *Dcsm27Port::pick()
@@ -85,7 +102,10 @@ void Dcsm27Port::request(const TargetSpec &t)
     Content &c = contents_[t.content];
     c = Content();
     c.spec = t;
-    if (!offer(c)) {
+    std::string why;
+    const bool accepted = offer(c, &why);
+    answers_.push_back(Answer{t.scene_id, !accepted, accepted ? "" : "offer: " + why});
+    if (!accepted) {
         contents_.erase(t.content);
         reset_layout_if_idle();
     } else if (remembering_ && t.static_focus) {
@@ -125,8 +145,14 @@ void Dcsm27Port::release(const TargetSpec &t)
         return;
     }
     Content &c = it->second;
-    if (c.phase == Phase::Stopping)
+    if (c.phase == Phase::Withdrawn) {
+        drop(it);
         return;
+    }
+    if (c.phase == Phase::Stopping || c.phase == Phase::Renewing) {
+        c.phase = Phase::Stopping;
+        return;
+    }
     if (selected_before_layout_ == t.content)
         selected_before_layout_ = 0;
     if (focus_content_ == t.content)
@@ -159,6 +185,7 @@ void Dcsm27Port::on_availability(bool up, int64_t now_ms)
         stopped_.push_back(kv.second.spec.scene_id);
     }
     contents_.clear();   /* gone with the framework; nothing to stop */
+    others_.clear();
     answers_.clear();
     reset_layout_if_idle();
     if (manager_)
@@ -182,8 +209,66 @@ void Dcsm27Port::dispatch(int64_t now_ms)
         else
             manager_->on_parked(a.scene, now_ms);
     }
+    renew_passed_over(now_ms);
     if (up_ && (remembering_ || focus_release_pending_))
         dispatch_widget_memory(now_ms);
+}
+
+void Dcsm27Port::on_offered(uint64_t content, uint64_t category)
+{
+    const uint64_t centre = centre_of(category);
+    if (!centre || contents_.count(content))
+        return;
+    log_info("dcsm: another provider's content %llu offered in category %llu", u(content), u(category));
+    others_[content] = centre;
+    for (auto &kv : contents_)
+        if (centre_of(kv.second.spec.slot) == centre)
+            kv.second.passed_over = true;
+}
+
+void Dcsm27Port::on_offer_stopped(uint64_t content)
+{
+    if (others_.erase(content))
+        log_info("dcsm: another provider's content %llu: offer stopped", u(content));
+}
+
+bool Dcsm27Port::contested(uint64_t centre) const
+{
+    for (const auto &kv : others_)
+        if (kv.second == centre)
+            return true;
+    return false;
+}
+
+/* An offer made while another provider's content is up would take its place:
+ * both steps wait until the centre is free. */
+void Dcsm27Port::renew_passed_over(int64_t now_ms)
+{
+    std::vector<Answer> refused;
+    for (auto it = contents_.begin(); it != contents_.end();) {
+        Content &c = it->second;
+        std::string why;
+        bool gone = false;
+        if ((c.phase == Phase::Withdrawn || (c.phase == Phase::Offered && c.passed_over)) &&
+            !contested(centre_of(c.spec.slot))) {
+            if (c.phase == Phase::Withdrawn) {
+                gone = !offer(c, &why);
+            } else if (wire_->stop_offer(c.spec.content, &why)) {
+                log_info("dcsm: content %llu: offer stopping, to be made again: the cluster passed it over",
+                         u(c.spec.content));
+                c.phase = Phase::Renewing;
+            } else {
+                log_error("dcsm: stop of content %llu refused: %s", u(c.spec.content), why.c_str());
+                gone = true;
+            }
+        }
+        if (gone)
+            refused.push_back(Answer{c.spec.scene_id, true, why});
+        it = gone ? contents_.erase(it) : std::next(it);
+    }
+    for (const Answer &a : refused)
+        if (manager_)
+            manager_->on_lost(a.scene, "offer not renewed: " + a.why, now_ms);
 }
 
 int64_t Dcsm27Port::wake_in_ms(int64_t now_ms) const
@@ -414,6 +499,10 @@ void Dcsm27Port::on_stop_accepted(uint64_t content, int64_t now_ms)
     if (it == contents_.end())
         return;
     log_info("dcsm: content %llu: offer stopped", u(content));
+    if (it->second.phase == Phase::Renewing) {
+        it->second.phase = Phase::Withdrawn;   /* the library takes no new offer until this returns */
+        return;
+    }
     const uint64_t scene = it->second.spec.scene_id;
     const bool asked = it->second.phase == Phase::Stopping;
     if (selected_before_layout_ == content)

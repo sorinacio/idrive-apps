@@ -19,12 +19,13 @@ const int64_t kBackoffMs[] = {2000, 4000, 8000};
 
 }  // namespace
 
-KeyframeAsk::Ask KeyframeAsk::sample(int64_t now_ms, bool lost, bool carplay, int64_t last_frame_ms, std::string *line)
+KeyframeAsk::Ask KeyframeAsk::sample(int64_t now_ms, bool lost, bool damaged, bool carplay, int64_t last_frame_ms,
+                                     std::string *line)
 {
     line->clear();
-    if (!lost || !carplay) {
+    if ((!lost && !damaged) || !carplay) {
         if (episode_) {
-            const bool back = last_frame_ms >= episode_ms_;
+            const bool back = carplay && last_frame_ms >= episode_ms_;
             if (asks_ && !resumed_) {
                 char l[160];
                 std::snprintf(l, sizeof l, "waze: %s %lld s after the first of %u keyframe requests",
@@ -32,7 +33,7 @@ KeyframeAsk::Ask KeyframeAsk::sample(int64_t now_ms, bool lost, bool carplay, in
                               (long long)((now_ms - start_ms_) / 1000), asks_);
                 *line = l;
             }
-            back_ms_ = back && carplay ? now_ms : -1;
+            back_ms_ = back ? now_ms : -1;
         }
         episode_ = false;
         return None;
@@ -50,7 +51,7 @@ KeyframeAsk::Ask KeyframeAsk::sample(int64_t now_ms, bool lost, bool carplay, in
     if (now_ms < next_ms_ || (last_ms_ >= 0 && now_ms - last_ms_ < kMinGapMs))
         return None;
     Ask a = Keyframe;
-    if (now_ms - start_ms_ >= kShowUiAfterMs && showuis_ < kShowUiMax &&
+    if (lost && now_ms - start_ms_ >= kShowUiAfterMs && showuis_ < kShowUiMax &&
         (showui_ms_ < 0 || now_ms - showui_ms_ >= kShowUiGapMs)) {
         a = ShowUi;
         showuis_++;
@@ -60,7 +61,8 @@ KeyframeAsk::Ask KeyframeAsk::sample(int64_t now_ms, bool lost, bool carplay, in
     asks_++;
     last_ms_ = now_ms;
     if (asks_ == 1)
-        *line = "waze: the picture is lost on CarPlay's cluster stream: asking the phone for a keyframe";
+        *line = std::string("waze: the picture is ") + (lost ? "lost" : "damaged") +
+                " on CarPlay's cluster stream: asking the phone for a keyframe";
     else if (a == ShowUi)
         *line = "waze: no picture " + std::to_string((now_ms - start_ms_) / 1000) + " s after " +
                 std::to_string(asks_ - 1) + " keyframe requests: the cluster display's ShowUI sent again";

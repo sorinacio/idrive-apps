@@ -19,6 +19,14 @@
  * - contentShow is shown; contentHide and contentRelease (the cluster takes
  *   the content back to Ready, Assigned or Offered, as on every layout
  *   change, VERIFIED on the car) are parked again: the offer stays;
+ * - a communication centre (Ca_ComCenter_IC or _HUD, each with its
+ *   ComCenterShort category) shows the content offered last. An older one is
+ *   released and never shown again, not even once the newer one's offer
+ *   stops (VERIFIED in the cluster's firmware). So the port follows what
+ *   other providers offer there (the head unit's lists, skip and volume
+ *   displays), and once the last of them has stopped it stops an offer of
+ *   ours that is older and, that stop accepted, makes it again. The target
+ *   stays parked meanwhile;
  * - a release is a stop of the offer, confirmed() once the cluster accepts
  *   it (on the car within about 30 ms). Until then the library refuses a new
  *   offer of the content (even from inside stopOfferAccepted: it forgets the
@@ -98,6 +106,9 @@ public:
     void on_release(uint64_t content, int64_t now_ms);
     void on_stop_accepted(uint64_t content, int64_t now_ms);
     void on_focus_status(uint64_t content, WidgetFocusStatus status, int64_t now_ms);
+    /* What any provider offers and stops offering, ours included. */
+    void on_offered(uint64_t content, uint64_t category);
+    void on_offer_stopped(uint64_t content);
     /* Ends all memory work, a pending forget committed, before draining the
      * stopping offers. */
     void stop_remembering(int64_t now_ms);
@@ -131,7 +142,9 @@ public:
     std::function<void(uint64_t scene_id)> on_stopped;
 
 private:
-    enum class Phase { Offered, Shown, Stopping };
+    /* Renewing: stopping, to be offered again. Withdrawn: that stop
+     * accepted, not offered again yet. */
+    enum class Phase { Offered, Shown, Stopping, Renewing, Withdrawn };
     struct Content {
         TargetSpec spec;
         Phase phase = Phase::Offered;
@@ -139,6 +152,7 @@ private:
         bool remember = false;
         bool shown_in_layout = false;
         bool hidden = false;
+        bool passed_over = false;       /* another content was offered in its centre after it */
         bool not_focused = false;       /* NotFocused while shown: a release from Shown forgets it */
         bool restore_pending = false;   /* restored once parked */
         int64_t restore_at = 0, forget_at = 0;
@@ -149,8 +163,11 @@ private:
         std::string why;
     };
 
-    /* False: refused (answered as such); the caller forgets the content. */
-    bool offer(Content &c);
+    /* False: refused, with why; the caller forgets the content. */
+    bool offer(Content &c, std::string *why);
+    /* Another provider has a content in the communication centre. */
+    bool contested(uint64_t centre) const;
+    void renew_passed_over(int64_t now_ms);
     /* The content's target while its offer stands; null otherwise. */
     Content *offered(uint64_t content);
     /* The saved widget of the current layout while it is offered. */
@@ -188,6 +205,7 @@ private:
     SlotManager *manager_ = nullptr;
     bool up_ = false;
     std::map<uint64_t, Content> contents_;   /* by content id */
+    std::map<uint64_t, uint64_t> others_;    /* other providers' contents in a centre: content id, centre */
     std::vector<Answer> answers_;
     std::vector<uint64_t> stopped_;          /* scene ids, for on_stopped */
 };

@@ -333,6 +333,7 @@ void SlotManager::follow(int64_t now_ms)
         if (t.kept)
             t.lock_hold = true;
         const bool lead_on = lead >= 0 && (t_[lead].status.state == TargetState::Shown ||
+                                           (t.requested && reshowing(lead)) ||
                                            (lead_kept && (t.kept || (t.requested && (t.lock_hold || locked(i))))));
         const bool shown = lead_on && !declined && boxed;
 

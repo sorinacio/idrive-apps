@@ -3,12 +3,14 @@
 /* What losses in the phone's stream did to the picture, for the status
  * reason, the log, probe.txt and the minute line.
  *
- * The phone sends a keyframe only when its stream starts, so a loss is
- * decoded through: the decoder conceals what is missing and the map shows
- * smudges until the phone codes those areas again. The stream is whole;
- * decoding through a loss, from that loss until a frame the decoder does not
- * flag corrupted, decoded from an access unit that began after the latest
- * loss; or lost, while the stream arrives with nothing decoded for
+ * The phone sends a keyframe only when its stream starts or when asked, so
+ * a loss is decoded through: the decoder conceals what is missing, and every
+ * later frame builds on the damaged picture (smudges, a map turning grey)
+ * until a keyframe. The decoder's corruption flags do not tell: it leaves
+ * them clear on frames that refer to a damaged one. The stream is whole;
+ * decoding through a loss, from that loss until a frame not flagged
+ * corrupted with a keyframe since the latest loss (damaged() meanwhile,
+ * which asks the phone for one, keyframe_ask.h); or lost, while the stream arrives with nothing decoded for
  * kLostMs (the keyframe wait, keyframe_wait.h: a decoder that never started,
  * or one that conceals nothing), and while the decoder has given up its
  * sequence (decoder_msdk.h) until it starts a new one. A sequence jump
@@ -45,10 +47,10 @@ public:
     /* A sequence jump followed by an SPS: a new stream ends a decode-through
      * episode. The line to log, or empty. */
     std::string new_stream(int64_t now_ms, const char *source, uint16_t expected, uint16_t got);
-    /* A decoded frame, its decoder corruption flags (0: clean) and whether
-     * its access unit began after the latest loss. The line to log, or
-     * empty. */
-    std::string frame(int64_t now_ms, uint16_t corrupted, bool after_loss);
+    /* A decoded frame, its decoder corruption flags (0: none), whether its
+     * access unit began after the latest loss and whether a keyframe came
+     * since that loss (gap_settler.h). The line to log, or empty. */
+    std::string frame(int64_t now_ms, uint16_t corrupted, bool after_loss, bool keyframe);
     /* The decoder gave up its sequence (on) or started a new one. The line
      * to log for a new one after a wait, or empty. */
     std::string waiting(int64_t now_ms, int64_t wall_ms, bool on);
@@ -59,6 +61,8 @@ public:
 
     /* The decoder gave up, or the keyframe wait reached kLostMs. */
     bool lost() const;
+    /* Decoding through a loss: no keyframe since it. */
+    bool damaged() const { return state_ == Through; }
     /* The status reason: empty unless the stream is lost. */
     std::string reason() const;
     /* What the stream is, with when the episode began; empty while it is

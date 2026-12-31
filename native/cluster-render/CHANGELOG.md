@@ -2,11 +2,11 @@
 
 ## Unreleased
 
-## 0.11.91
+## 0.11.92
 
-A build of the fork sorinacio/idrive-apps: Robert's 0.11.6 with the host
-mask below added (0.11.90 added it to his 0.11.0). It is not one of Robert's
-releases.
+A build of the fork sorinacio/idrive-apps: Robert's 0.11.8 with the host
+mask below added (0.11.91 added it to his 0.11.6, 0.11.90 to his 0.11.0).
+It is not one of Robert's releases.
 
 A host can fade the hosted picture out along the KOMBI4 cluster's dials
 (`mask_mode` 1 and `mask_feather`, 28 to 160 px; the hello's `host_mask`):
@@ -14,6 +14,16 @@ a map hosted on the panel then covers the middle of the cluster while BMW's
 speedometer, tachometer and bottom strip show through its edge. The shape
 is the one Hyperionism's Cockpit+ fitted on the car, with an edge that
 stays still on a moving map.
+
+## 0.11.8
+
+On iDrive 8, the map returns to the HUD, or to the middle of the cluster,
+after a list or another display from the steering wheel buttons closes.
+
+## 0.11.7
+
+With Hide BMW's turn box on, the box stays hidden when the renderer has to show
+the map again after the cluster hid it.
 
 ## 0.11.6
 

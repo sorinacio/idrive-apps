@@ -8,7 +8,9 @@
  * then waiting on the ladder (no new scene meanwhile); a refused offer
  * waits on the ladder and is offered again; events
  * for content not offered, or stopping, are ignored; two targets go their
- * own ways; the framework going away forgets everything. */
+ * own ways; the framework going away forgets everything; an offer that newer
+ * content of another provider passed over in a communication centre is made
+ * again once that content is gone. */
 #include <unistd.h>
 
 #include <algorithm>
@@ -332,6 +334,140 @@ static void gone()
 }
 
 static const uint64_t kHud = 43204012;
+/* The HUD's communication centre (idrive-apps#471): the cluster shows the
+ * content offered last there and never an older one again. */
+static void passed_over()
+{
+    const uint64_t kList = 43203102, kSkip = 43203202, kHudCentre = 43100202, kHudShort = 43100212;
+    Rig r;
+    TargetSpec h;
+    h.name = "hud"; h.slot = kHudCentre; h.content = kHud; h.scene_id = 0x4d4755000110;
+    h.width = 353; h.height = 203; h.linger_ms = 3000;
+    r.m.add(h);
+    const int hud = r.m.index("hud");
+    auto run = [&r](int ticks) {
+        for (int k = 0; k < ticks; k++)
+            r.tick();
+    };
+    auto shown = [&r, hud] { return r.m.status(hud).state == TargetState::Shown; };
+    auto parked = [&r, hud] { return r.m.status(hud).state == TargetState::Parked; };
+    r.offered(hud);
+    r.port.on_offered(kHud, kHudCentre);   /* the consumer hears our own offer too */
+    r.port.on_show(kHud, r.now);
+
+    r.port.on_offered(kList, kHudCentre);
+    r.tick();
+    r.port.on_release(kHud, r.now);
+    run(1000);
+    ok("a list opens over the HUD map: parked for as long as it is open, nothing sent", parked() && calls_are(""));
+    r.port.on_offer_stopped(kList);
+    run(1);
+    ok("the list closed: our older offer is stopped", calls_are("stop 43204012") && r.port.holds(h.scene_id));
+    run(100);
+    ok("not offered before the cluster accepts the stop", calls_are("") && parked());
+    r.port.on_offer_stopped(kHud);
+    r.port.on_stop_accepted(kHud, r.now);
+    ok("nor from inside the acceptance: the library would refuse it", calls_are(""));
+    run(1);
+    ok("offered again, its scene never taken down", calls_are("offer 43204012 in 43100202") && parked() &&
+                                                        r.stopped.empty() && r.scenes.published == 1);
+    r.port.on_offered(kHud, kHudCentre);
+    r.port.on_show(kHud, r.now);
+    run(1000);
+    ok("shown again, once", shown() && calls_are(""));
+
+    /* The release can come after the list is gone. */
+    r.port.on_offered(kSkip, kHudShort);
+    r.port.on_offer_stopped(kSkip);
+    run(5);
+    ok("a short display come and gone, the map still shown: left alone", shown() && calls_are(""));
+    r.port.on_release(kHud, r.now);
+    run(1);
+    ok("released after it: renewed", calls_are("stop 43204012"));
+
+    /* Another one opens while the offer is being renewed. */
+    r.port.on_offered(kList, kHudCentre);
+    r.port.on_offered(kSkip, kHudShort);
+    r.port.on_stop_accepted(kHud, r.now);
+    run(100);
+    ok("a list opened meanwhile: not offered over it", calls_are("") && parked());
+    r.port.on_offer_stopped(kList);
+    run(100);
+    ok("nor over the last of two", calls_are(""));
+    r.port.on_offer_stopped(kSkip);
+    run(1);
+    ok("offered once both are closed", calls_are("offer 43204012 in 43100202"));
+    r.port.on_show(kHud, r.now);
+
+    /* Content elsewhere, and a release with none in the centre. */
+    r.port.on_offered(43203101, 43100201);
+    r.port.on_offered(43202120, 43100301);
+    r.port.on_offer_stopped(43203101);
+    r.port.on_offer_stopped(43202120);
+    r.port.on_release(kHud, r.now);
+    run(1000);
+    ok("the cluster's own centre and widgets do not touch the HUD's offer", calls_are("") && parked());
+
+    /* Not wanted any more, at each step. */
+    auto list = [&r, kList, kHudCentre] {
+        r.port.on_offered(kList, kHudCentre);
+        r.port.on_offer_stopped(kList);
+        r.tick();
+    };
+    list();
+    ok("a list over the parked offer: renewed too", calls_are("stop 43204012"));
+    r.m.want(hud, false, false);
+    run(5);
+    r.port.on_stop_accepted(kHud, r.now);
+    run(5);
+    ok("not wanted while the stop is on its way: not offered again", calls_are("") &&
+           r.m.status(hud).state == TargetState::Idle && !r.port.holds(h.scene_id) && r.stopped.size() == 1);
+    run(200);
+    r.offered(hud);
+    list();
+    r.port.on_offered(kList, kHudCentre);
+    r.port.on_stop_accepted(kHud, r.now);
+    run(5);
+    calls.clear();
+    r.m.want(hud, false, false);
+    run(5);
+    ok("not wanted while a list holds the renewal back: gone, nothing to stop",
+       calls_are("") && r.m.status(hud).state == TargetState::Idle && !r.port.holds(h.scene_id) &&
+           r.stopped.size() == 2);
+    r.port.on_offer_stopped(kList);
+
+    /* Refusals go back to the slot manager's ladder. */
+    run(200);
+    r.offered(hud);
+    list();
+    r.port.on_stop_accepted(kHud, r.now);
+    r.wire.refuse = true;
+    run(1);
+    ok("the new offer refused: waiting, with the library's reason",
+       calls_are("stop 43204012; offer 43204012 in 43100202") && r.m.status(hud).state == TargetState::Waiting &&
+           r.m.status(hud).reason.find("failure to send sendOfferContent message") != std::string::npos);
+    r.wire.refuse = false;
+    run(1000);
+    ok("asked for again on the ladder", calls_are("offer 43204012 in 43100202") && parked());
+    r.wire.refuse_stop = true;
+    list();
+    run(5);
+    ok("the stop refused: waiting for the ladder, not asked in a loop",
+       calls_are("stop 43204012") && r.m.status(hud).state == TargetState::Waiting);
+
+    /* The map in the middle of the cluster is in a communication centre too. */
+    Rig c;
+    c.offered();
+    c.port.on_show(kCentre, c.now);
+    c.port.on_offered(43203101, 43100211);
+    c.port.on_release(kCentre, c.now);
+    c.port.on_offer_stopped(43203101);
+    c.tick();
+    c.port.on_stop_accepted(kCentre, c.now);
+    c.tick();
+    ok("the cluster's map comes back the same way", calls_are("stop 43204041; offer 43204041 in 43100201"));
+}
+
 static const uint64_t kOtherWidget = 43204002, kPopUp = 43204003, kPopUp2 = 43204004;
 static std::string selection_path;
 
@@ -1569,6 +1705,7 @@ int main()
     refused();
     two_targets();
     gone();
+    passed_over();
     char dir[] = "/tmp/dcsm27_port_test.XXXXXX";
     if (!mkdtemp(dir))
         return 1;

@@ -1463,7 +1463,7 @@ static void guidance_init(void) {
  * (PATCH.md "Keyframe cadence".) The phone sends SPS, PPS and an IDR only
  * when its cluster stream starts; carplay asks it for a keyframe once, in
  * requestStream. While waze-on-cluster's render has no picture to decode on
- * that stream, it writes a request (keyframe_ask.h in the tool) to the file
+ * that stream, or one damaged by lost packets, it writes a request (keyframe_ask.h in the tool) to the file
  * `request` in KF_DIR (WOC_KEYFRAME_DIR in the tests), and this library, in
  * carplay, asks the phone through Cinemo's own ICinemoCarPlay:
  *

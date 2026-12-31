@@ -332,17 +332,21 @@ binary's only `ForceKeyframe` reference). The phone sends SPS, PPS and an
 IDR only at stream start, then non-IDR slices only. A decoder that misses the start never syncs. So
 the render runs from boot with its sources listening, starts the decoder at
 the stream's first SPS, and decodes whether or not the map is shown. A lost
-RTP packet costs only the NAL unit it carried: the decoder decodes through it
-and the map shows smudges until the phone codes those areas again.
+RTP packet costs only the NAL unit it carried: the decoder decodes through it,
+but every later frame builds on the damaged picture, which smears and can turn
+the whole map grey, until a keyframe. The decoder does not flag those frames
+as corrupted, so only a keyframe ends a loss.
 `probe.txt` counts `seq_gaps` and its `late-join:` line reads `RISK` on
 this stream.
 
 A render that missed the start (it restarted), or whose decoder gave up its
 sequence after decode errors in a row, has nothing to decode until the
-phone sends another keyframe. Its status says `Stream lost`, and it asks
-the phone for one through carplay, with no reconnect:
+phone sends another keyframe. Its status says `Stream lost`. In both cases,
+a damaged picture and a lost one, it asks the phone for a keyframe through
+carplay, with no reconnect:
 
-- **The render** (`src/keyframe_ask.h`). While the stream is lost, or
+- **The render** (`src/keyframe_ask.h`). While the picture is damaged by
+  lost packets (`src/stream_health.h`), the stream is lost, or
   what arrived since the last picture has decoded nothing for 2 s with no
   keyframe in it (pauses counted in, for a map that does not move and
   sends a frame every few seconds; `src/keyframe_wait.h`), and CarPlay's
@@ -353,10 +357,11 @@ the phone for one through carplay, with no reconnect:
   the first at once, the next 2, 4 and 8 s after the one before, then one
   every 15 s, never two within 2 s. Each request costs the phone about a
   second of heavy frames, so they are never chained, and none is written
-  while a picture decodes. From 20 s into a loss a request reads
-  `showui <seq>` instead, at most twice a loss and 60 s apart. The loss
-  ends at the first decoded picture, at a keyframe, or when the CarPlay
-  stream ends. A loss within 60 s of the last one ending with a picture
+  while a whole picture decodes. From 20 s into a loss a request reads
+  `showui <seq>` instead, at most twice a loss and 60 s apart, and never
+  while a picture, though damaged, decodes. The loss
+  ends at a keyframe (a lost stream's also at the first decoded picture), or
+  when the CarPlay stream ends. A loss within 60 s of the last one ending with a picture
   carries on with its spacing and counts, so a picture that keeps breaking
   up does not bring the requests back to once every 2 s. The log has a line
   at a loss's first request, at each `showui` and at its end (none for a

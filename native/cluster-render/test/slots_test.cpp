@@ -2032,6 +2032,73 @@ static void table_in_status()
            t.find("slot 0x105 status 2: 0x1000310 class 0 map 1, 0x1000315 class 0 map 3\n") != std::string::npos);
 }
 
+/* The map taken out of its slot and mapped again (hidden_slot) with the hold
+ * shown, the box parked behind it. */
+static void guide_kept_through_reshow()
+{
+    auto reshow = [](GuideRig &r) {
+        r.rows(kGuideSlot, 2, {{kBox, 1}});
+        r.show_map();
+        r.hold();
+        r.m.on_other_fetch_failed(kHmiMap, r.now);
+        r.rows(kMapSlot, 2, {{kHmiMap, 3}, {kMapScene, 1}});
+        r.pass(1200);
+        joined();
+        r.m.on_other_unmapped(kHmiMap, r.now);
+        r.pass(50);
+    };
+    const int kGuide = GuideRig::kGuide;
+    GuideRig r;
+    reshow(r);
+    const bool out = r.state(0) == TargetState::Loaded && r.state(kGuide) == TargetState::Shown;
+    r.rows(kMapSlot, 2, {{kHmiMap, 0}, {kMapScene, 0}});
+    r.pass(50);
+    const bool asked = r.state(0) == TargetState::Acquiring && r.state(kGuide) == TargetState::Shown;
+    r.rows(kMapSlot, 2, {{kHmiMap, 0}, {kMapScene, 1}});
+    r.m.on_shown(kMapScene, r.now);
+    r.pass(1000);
+    const std::string calls = joined();
+    ok("re-show: the hold stays shown while the map goes out and back in, neither released nor asked for",
+       out && asked && r.state(0) == TargetState::Shown && r.state(kGuide) == TargetState::Shown &&
+           calls.find("unmap map") != std::string::npos && calls.find("remap map") != std::string::npos &&
+           calls.find("guide") == std::string::npos);
+
+    GuideRig d;
+    reshow(d);
+    d.pass(SlotManager::kNotMappedMs);
+    ok("re-show: the map never reported unmapped: the hold released with it",
+       d.state(0) != TargetState::Loaded && d.state(kGuide) == TargetState::Idle &&
+           joined().find("release guide") != std::string::npos);
+
+    GuideRig p;
+    reshow(p);
+    p.rows(kMapSlot, 2, {{kHmiMap, 1}, {kMapScene, 0}});
+    p.pass(50);
+    p.rows(kMapSlot, 2, {{kHmiMap, 1}, {kMapScene, 3}});
+    p.m.on_parked(kMapScene, p.now);
+    p.pass(20);
+    ok("re-show: the map parked behind the stock one: the hold released", p.state(kGuide) == TargetState::Idle);
+
+    GuideRig w;
+    reshow(w);
+    w.m.want(0, false, false);
+    w.pass(20);
+    ok("re-show: the map not wanted any more (BMW's own route): the hold released at once",
+       w.state(kGuide) == TargetState::Idle);
+
+    GuideRig g;
+    reshow(g);
+    g.m.want(0, true, true, false);
+    g.pass(20);
+    ok("re-show: a layer with guide_hold 0: the hold released at once", g.state(kGuide) == TargetState::Idle);
+
+    GuideRig a(false, {kAdvSlot});
+    reshow(a);
+    a.rows(kAdvSlot, 2, {{kAdvScene, 1}});
+    a.pass(30);
+    ok("re-show: the assisted driving view shown: the hold released within three passes", a.state(kGuide) == TargetState::Idle);
+}
+
 static void guide_queue_order()
 {
     GuideRig r;
@@ -5158,6 +5225,7 @@ int main()
     guide_follows_the_map();
     map_gives_way_to_assisted_driving_view();
     table_in_status();
+    guide_kept_through_reshow();
     guide_queue_order();
     guide_never_verified_out();
     guide_live_route();

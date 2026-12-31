@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Robert Nisipeanu
-/* What an RTP sequence gap (rtp_h264.h) was, and which access units began
- * after the latest loss.
+/* What an RTP sequence gap (rtp_h264.h) was, which access units began after
+ * the latest loss, and whether a keyframe has come since it.
  *
  * A gap is settled at the next NAL unit delivered: an SPS makes it a new
  * stream (the phone's stream restarted), anything else a loss. Gaps before
@@ -52,6 +52,8 @@ public:
             au_open_ = true;
             au_tag_ = losses_;
         }
+        if (type == 5)
+            idr_tag_ = au_tag_;
         return o;
     }
     /* The access unit ends; its frames still count as its own. */
@@ -60,6 +62,10 @@ public:
     /* The last access unit opened began after the latest loss, and no gap
      * is pending. */
     bool after_loss() const { return !pending_ && au_tag_ == losses_; }
+    /* That holds, and an IDR came in it or in an earlier one that also began
+     * after the latest loss: what is decoded refers to nothing the loss
+     * damaged. */
+    bool keyframe_after_loss() const { return after_loss() && idr_tag_ == losses_; }
     /* The gap just settled (summed). */
     const RtpH264::Gap &settled() const { return gap_; }
     int source() const { return source_; }
@@ -73,6 +79,7 @@ private:
     uint64_t losses_ = 0;
     bool au_open_ = false;
     uint64_t au_tag_ = 0;
+    uint64_t idr_tag_ = 0;   /* the tag of the last IDR's access unit */
 };
 
 }  // namespace woc

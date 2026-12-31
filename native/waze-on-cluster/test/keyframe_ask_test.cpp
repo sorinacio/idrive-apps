@@ -3,7 +3,8 @@
 /* Host test for the keyframe requests (keyframe_ask.h): nothing while the
  * picture decodes or the stream is not CarPlay's; the first request at
  * once, then 2, 4 and 8 s apart and every 15 s; ShowUI from 20 s, at most
- * twice an episode, 60 s apart; never two within 2 s across episodes; the
+ * twice an episode, 60 s apart; a damaged picture asked for the same way,
+ * without ShowUI; never two within 2 s across episodes; the
  * log lines, the episode's end told by why it ended; a loss soon after a
  * picture came back carrying on with the last one's spacing; the request
  * file written whole, its folder made. */
@@ -22,12 +23,13 @@ using namespace woc;
 /* Samples once a second from `from` to `to` (ms), lost and CarPlay's: the
  * times of each request and its kind. */
 struct Asked { int64_t at; KeyframeAsk::Ask a; };
-static std::vector<Asked> run(KeyframeAsk *k, int64_t from, int64_t to, bool lost = true, bool carplay = true)
+static std::vector<Asked> run(KeyframeAsk *k, int64_t from, int64_t to, bool lost = true, bool carplay = true,
+                              bool damaged = false)
 {
     std::vector<Asked> out;
     std::string line;
     for (int64_t t = from; t < to; t += 1000) {
-        const KeyframeAsk::Ask a = k->sample(t, lost, carplay, -1, &line);
+        const KeyframeAsk::Ask a = k->sample(t, lost, damaged, carplay, -1, &line);
         if (a != KeyframeAsk::None)
             out.push_back({t, a});
     }
@@ -58,7 +60,7 @@ int main()
         KeyframeAsk k;
         std::string line;
         ok("the first request at once, its line said",
-           k.sample(100000, true, true, -1, &line) == KeyframeAsk::Keyframe && line.find("asking the phone for a keyframe") != std::string::npos);
+           k.sample(100000, true, false, true, -1, &line) == KeyframeAsk::Keyframe && line.find("asking the phone for a keyframe") != std::string::npos);
         const std::vector<Asked> a = run(&k, 101000, 100000 + 130000);
         std::vector<int64_t> at;
         for (const Asked &x : a)
@@ -73,44 +75,67 @@ int main()
                a[7].at - 100000 == 89000);
         ok("11 requests counted", k.asks() == 11);
         ok("the picture back ends the episode, said",
-           k.sample(231000, false, true, 230500, &line) == KeyframeAsk::None && k.asks() == 0 &&
+           k.sample(231000, false, false, true, 230500, &line) == KeyframeAsk::None && k.asks() == 0 &&
                line == "waze: the picture is back 131 s after the first of 11 keyframe requests");
     }
     {
         KeyframeAsk k;
         std::string line;
-        k.sample(0, true, true, -1, &line);
+        k.sample(0, true, false, true, -1, &line);
         ok("the stream ending ends the episode, said",
-           k.sample(1000, true, false, -1, &line) == KeyframeAsk::None &&
+           k.sample(1000, true, false, false, -1, &line) == KeyframeAsk::None &&
                line == "waze: CarPlay's cluster stream ended 1 s after the first of 1 keyframe requests");
-        ok("a new episode 1 s after the last request: not yet", k.sample(1500, true, true, -1, &line) == KeyframeAsk::None);
-        ok("from 2 s after it: asked", k.sample(2000, true, true, -1, &line) == KeyframeAsk::Keyframe);
+        ok("a new episode 1 s after the last request: not yet", k.sample(1500, true, false, true, -1, &line) == KeyframeAsk::None);
+        ok("from 2 s after it: asked", k.sample(2000, true, false, true, -1, &line) == KeyframeAsk::Keyframe);
         ok("an episode with no request ends silently",
-           (KeyframeAsk().sample(0, false, true, -1, &line), line.empty()));
+           (KeyframeAsk().sample(0, false, false, true, -1, &line), line.empty()));
         ok("no longer lost with nothing decoded: a keyframe arrived, said",
-           k.sample(3000, false, true, -1, &line) == KeyframeAsk::None &&
+           k.sample(3000, false, false, true, -1, &line) == KeyframeAsk::None &&
                line == "waze: a keyframe arrived 1 s after the first of 1 keyframe requests");
     }
     {
         KeyframeAsk k;
         std::string line;
-        k.sample(0, true, true, -1, &line);
-        k.sample(1000, true, true, -1, &line);
-        k.sample(2000, true, true, -1, &line);
-        k.sample(5000, false, true, 4500, &line);
+        k.sample(0, true, false, true, -1, &line);
+        k.sample(1000, true, false, true, -1, &line);
+        k.sample(2000, true, false, true, -1, &line);
+        k.sample(5000, false, false, true, 4500, &line);
         ok("a picture breaking up again within 60 s: the requests carry on, spaced, unsaid",
-           k.sample(7000, true, true, 4500, &line) == KeyframeAsk::Keyframe && line.empty() && k.asks() == 3);
+           k.sample(7000, true, false, true, 4500, &line) == KeyframeAsk::Keyframe && line.empty() && k.asks() == 3);
         ok("the next one after 8 s, not at once",
-           k.sample(8000, true, true, 4500, &line) == KeyframeAsk::None &&
-               k.sample(15000, true, true, 4500, &line) == KeyframeAsk::Keyframe);
-        ok("its end unsaid", k.sample(16000, false, true, 15500, &line) == KeyframeAsk::None && line.empty());
+           k.sample(8000, true, false, true, 4500, &line) == KeyframeAsk::None &&
+               k.sample(15000, true, false, true, 4500, &line) == KeyframeAsk::Keyframe);
+        ok("its end unsaid", k.sample(16000, false, false, true, 15500, &line) == KeyframeAsk::None && line.empty());
         ok("a loss 60 s after the picture came back starts afresh, said",
-           k.sample(76000, true, true, 15500, &line) == KeyframeAsk::Keyframe && k.asks() == 1 &&
+           k.sample(76000, true, false, true, 15500, &line) == KeyframeAsk::Keyframe && k.asks() == 1 &&
                line.find("asking the phone for a keyframe") != std::string::npos);
-        k.sample(77000, true, false, 15500, &line);
-        k.sample(80000, false, true, 79500, &line);
+        k.sample(77000, true, false, false, 15500, &line);
+        k.sample(80000, false, false, true, 79500, &line);
         ok("after the CarPlay stream ended, a new loss starts afresh",
-           k.sample(81000, true, true, 79500, &line) == KeyframeAsk::Keyframe && k.asks() == 1);
+           k.sample(81000, true, false, true, 79500, &line) == KeyframeAsk::Keyframe && k.asks() == 1);
+    }
+    {
+        KeyframeAsk k;
+        std::string line;
+        ok("a damaged picture: asked at once, said",
+           k.sample(0, false, true, true, 0, &line) == KeyframeAsk::Keyframe &&
+               line == "waze: the picture is damaged on CarPlay's cluster stream: asking the phone for a keyframe");
+        const std::vector<Asked> a = run(&k, 1000, 60000, false, true, true);
+        std::vector<int64_t> at;
+        int showuis = 0;
+        for (const Asked &x : a) {
+            at.push_back(x.at);
+            showuis += x.a == KeyframeAsk::ShowUi;
+        }
+        ok("spaced as for a lost one, with no ShowUI", at == std::vector<int64_t>({2000, 6000, 14000, 29000, 44000, 59000}) && !showuis);
+        ok("a keyframe ends it, said",
+           k.sample(60000, false, false, true, 59990, &line) == KeyframeAsk::None && k.asks() == 0 &&
+               line == "waze: the picture is back 60 s after the first of 7 keyframe requests");
+        k.sample(130000, false, true, true, 130000, &line);
+        ok("the stream ending while the picture is damaged is not the picture back",
+           k.sample(133000, false, true, false, 132990, &line) == KeyframeAsk::None &&
+               line == "waze: CarPlay's cluster stream ended 3 s after the first of 1 keyframe requests");
+        ok("damaged, not CarPlay's stream: nothing", run(&k, 200000, 260000, false, false, true).empty());
     }
     {
         /* run from the component's folder, as make runs it */

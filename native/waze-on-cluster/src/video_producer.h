@@ -68,8 +68,8 @@
  * (rtp_h264.h); the decoder decodes through it and the frames it flags
  * corrupted are shown all the same. A gap is a new stream or a loss
  * (gap_settler.h), a loss logged with its source and whether the receive
- * queue dropped it; only a frame of an access unit begun after the latest
- * loss can end a decode-through episode. */
+ * queue dropped it; only a keyframe since the latest loss ends a
+ * decode-through episode. */
 #ifndef WOC_VIDEO_PRODUCER_H
 #define WOC_VIDEO_PRODUCER_H
 
@@ -210,6 +210,8 @@ public:
     std::string stream_reason() const;
     std::string stream_detail() const;
     bool stream_lost() const;
+    /* Decoding through a loss, with no keyframe since (stream_health.h). */
+    bool stream_damaged() const;
     /* Decode errors so far, and the last one's text in *last. */
     uint32_t decode_errors(std::string *last) const;
     /* Readable once a frame waits to be taken. */

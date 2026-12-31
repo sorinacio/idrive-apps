@@ -384,11 +384,10 @@ void GuidanceLink::on_guide_availability(bool up)
         if (up) {
             guide_up_since_ = std::chrono::steady_clock::now();
         } else {
-            card_.set_state(-1);
+            card_.set_state(-1, steady_ms());
             card_.set_provider(-1);
             provider_.store(-1);
             guiding_.store(-1);
-            bmw_route_.store(false);
             arrival_.clear();
         }
     }
@@ -517,10 +516,9 @@ void GuidanceLink::on_guiding(const std::shared_ptr<vsomeip::message> &msg, bool
         if (provider)
             card_.set_provider(v);
         else
-            card_.set_state(v);
+            card_.set_state(v, steady_ms());
         now = card_.guiding();
         guiding_.store(now);
-        bmw_route_.store(card_.bmw_route());
         arrival_.guiding(was, now);
         if (provider) {
             arrival_.provider(before, v);
@@ -639,6 +637,7 @@ bool GuidanceLink::take(Maneuver *m)
         /* the phone's own guidance while its hook reports, else the box's,
          * each pass, as a hold's time runs out too (guided_card.h) */
         const int64_t now_ms = steady_ms();
+        bmw_route_ = card_.bmw_route(now_ms);
         read_hook(now_ms);
         source = phone_.pick(card_.provider());
         Maneuver shown;

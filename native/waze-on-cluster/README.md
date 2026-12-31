@@ -152,7 +152,9 @@ asks the phone for a keyframe through carplay, at once and then less and
 less often while the picture stays lost, and the map returns at the next
 keyframe, usually within seconds, with no reconnect (PATCH.md "Keyframe
 cadence"). With Android Auto, or without the patch in memory, the map
-returns when the phone reconnects. While cluster-render reports the map's target
+returns when the phone reconnects. With CarPlay and the patch, it asks the
+same way after lost packets, whose damage stays in the picture until a
+keyframe. While cluster-render reports the map's target
 parked, waiting or unavailable (the cluster shows other content in the slot,
 the slot is locked, the HUD gives way to BMW's lists and pop-ups), or its host hides it,
 one picture a second is made and none is sent; the newest goes the moment
@@ -353,7 +355,8 @@ map is off on the cluster and the HUD, so they show BMW's map and route,
 and it comes back where **Show on** puts it once the route ends. The tool
 reads that from the navigation's Guidance service (0xFB1A): guidanceState
 active (2) with no phone named in guidingProvider (`src/guided_card.h`,
-`GuidedCard::bmw_route`). A CarPlay or Android Auto route the navigation
+`GuidedCard::bmw_route`). A stop added to the route keeps the map away while
+BMW recalculates. A CarPlay or Android Auto route the navigation
 shows never sets guidanceState: the navigation keeps a state of its own
 for a phone's guidance and names the phone in guidingProvider, so a
 phone's route never takes the map away. The app shows **Hidden while BMW

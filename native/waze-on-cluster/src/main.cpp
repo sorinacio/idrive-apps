@@ -844,12 +844,13 @@ int serve(Config cfg)
                 log_info("waze: %s", FrameTiming::describe(tm).c_str());
             }
             producer.track_keyframe_wait(now);
-            /* While the picture is lost on CarPlay's cluster stream, ask
-             * carplay to request a keyframe from the phone (keyframe_ask.h). */
+            /* While the picture is lost or damaged on CarPlay's cluster
+             * stream, ask carplay to request a keyframe from the phone
+             * (keyframe_ask.h). */
             std::string ask_line;
             const KeyframeAsk::Ask ask = keyframe_ask.sample(
                 now, producer.stream_lost() || producer.keyframe_stall_ms(now) >= StreamHealth::kLostMs,
-                !id8 && alt_state == AltScreen::Connected, producer.last_frame_ms(), &ask_line);
+                producer.stream_damaged(), !id8 && alt_state == AltScreen::Connected, producer.last_frame_ms(), &ask_line);
             if (!ask_line.empty())
                 log_info("%s", ask_line.c_str());
             if (!keyframe_ask.asks())

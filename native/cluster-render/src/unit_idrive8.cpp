@@ -33,9 +33,11 @@
 #include "log.h"
 #include "ramses-client-api/RamsesClient.h"
 #include "ramses-framework-api/CategoryInfoUpdate.h"
+#include "ramses-framework-api/DcsmConsumer.h"
 #include "ramses-framework-api/DcsmMetadataCreator.h"
 #include "ramses-framework-api/DcsmProvider.h"
 #include "ramses-framework-api/DcsmStatusMessage.h"
+#include "ramses-framework-api/IDcsmConsumerEventHandler.h"
 #include "ramses-framework-api/IDcsmProviderEventHandler.h"
 #include "ramses-framework-api/RamsesFramework.h"
 #include "ramses-framework-api/RamsesFrameworkConfig.h"
@@ -225,6 +227,30 @@ private:
     Dcsm27Port &port_;
 };
 
+/* What every provider offers, to the port. The consumer only listens: it
+ * assigns nothing and answers nothing, so the cluster stays every content's
+ * one consumer. */
+class Offers : public ramses::IDcsmConsumerEventHandler {
+public:
+    explicit Offers(Dcsm27Port &port) : port_(port) {}
+
+    void contentOffered(ramses::ContentID c, ramses::Category category, ramses::ETechnicalContentType) override
+    {
+        port_.on_offered(c.getValue(), category.getValue());
+    }
+    void contentStopOfferRequest(ramses::ContentID c) override { port_.on_offer_stopped(c.getValue()); }
+    void forceContentOfferStopped(ramses::ContentID c) override { port_.on_offer_stopped(c.getValue()); }
+    /* Only for contents a consumer has assigned. */
+    void contentDescription(ramses::ContentID, ramses::TechnicalContentDescriptor) override {}
+    void contentReady(ramses::ContentID) override {}
+    void contentEnableFocusRequest(ramses::ContentID, int32_t) override {}
+    void contentDisableFocusRequest(ramses::ContentID, int32_t) override {}
+    void contentMetadataUpdated(ramses::ContentID, const ramses::DcsmMetadataUpdate &) override {}
+
+private:
+    Dcsm27Port &port_;
+};
+
 [[noreturn]] void finish(int code)
 {
     cld::log_flush_file();
@@ -271,8 +297,9 @@ int start(const cld::Config &cfg, char **)
     ramses::RamsesFramework framework(fwc);
     ramses::RamsesClient *client = framework.createClient("cluster-render");
     ramses::DcsmProvider *provider = framework.createDcsmProvider();
-    if (!client || !provider) {
-        log_error("ramses: no client or DCSM provider");
+    ramses::DcsmConsumer *consumer = framework.createDcsmConsumer();
+    if (!client || !provider || !consumer) {
+        log_error("ramses: no client, DCSM provider or DCSM consumer");
         finish(1);
     }
     /* A failed connect leaves the framework unconnected, to be tried again
@@ -300,6 +327,7 @@ int start(const cld::Config &cfg, char **)
     port.on_stopped = [&gpu](uint64_t scene) { gpu.drop_retired(scene); };
     gpu.offered = [&port](uint64_t scene) { return port.holds(scene); };
     Events events(port);
+    Offers offers(port);
     if (!service.start(&err)) {
         log_error("%s", err.c_str());
         framework.disconnect();
@@ -330,6 +358,7 @@ int start(const cld::Config &cfg, char **)
             break;
         const int64_t now = cld::now_ms();
         events.now = now;
+        consumer->dispatchEvents(offers);
         provider->dispatchEvents(events);
         service.after_poll(fds, first, now);
         port.dispatch(now);

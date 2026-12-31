@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+## 0.21.8
+
+On iDrive 8, install the Cluster renderer update too: the map returns to the
+HUD after a list or another display from the steering wheel buttons closes.
+
+On iDrive 7 with CarPlay, the cluster map no longer stays washed out or smeared
+after the head unit misses part of its video: it asks the phone for a fresh
+picture, usually within a second or two.
+
+## 0.21.7
+
+Adding a stop to a route in BMW's navigation keeps BMW's map on the cluster and
+the HUD while the route is recalculated.
+
 ## 0.21.6
 
 For steadier map colours on iDrive 7, install the Cluster renderer update too.

@@ -34,6 +34,9 @@ namespace woc {
 class GuidedCard {
 public:
     static const int64_t kGraceMs = 2500;
+    /* An inactive guidanceState ends BMW's route once it has lasted this
+     * long (bmw_route). */
+    static const int64_t kRestartMs = 500;
 
     /* The route box's manoeuvre at now; kind none: the box is empty. */
     void set_box(const Maneuver &m, int64_t now)
@@ -57,14 +60,19 @@ public:
      * navigation does not guide (arrived, the route cancelled) the
      * manoeuvre held is forgotten; while it guides it is kept, as the box's
      * first one may come a few ms before. */
-    void set_state(int state)
+    void set_state(int state, int64_t now)
     {
+        bmw_before_ = bmw_route(now);
+        if (state != state_)
+            state_since_ = now;
         state_ = state;
         follow();
     }
     void set_provider(int provider)
     {
         provider_ = provider;
+        if (provider > 0)
+            bmw_before_ = false;
         follow();
     }
     int state() const { return state_; }
@@ -76,12 +84,22 @@ public:
             return 1;
         return state_ < 0 && provider_ < 0 ? -1 : 0;
     }
-    /* BMW's own route guides: guidanceState active and no phone named as
-     * guiding. In the navigation (NavController), guidanceState is active
-     * only in its own guiding state, which a BMW route enters; a phone's
-     * guidance is a state of its own that leaves guidanceState as it is,
-     * and names the phone in guidingProvider. */
-    bool bmw_route() const { return state_ == 2 && provider_ <= 0; }
+    /* BMW's own route guides at now: guidanceState active and no phone
+     * named as guiding. In the navigation (NavController), guidanceState is
+     * active only in its own guiding state, which a BMW route enters; a
+     * phone's guidance is a state of its own that leaves guidanceState as it
+     * is, and names the phone in guidingProvider.
+     * A change of a route that guides (a stop added) restarts guidance: one
+     * step of the navigation's state machine sends inactive and then
+     * calculating, and active follows once the new route is ready, 3.5 s
+     * later on a car. The route's end sends inactive alone. So calculating
+     * keeps the answer there was, and inactive does for kRestartMs. */
+    bool bmw_route(int64_t now) const
+    {
+        if (provider_ > 0)
+            return false;
+        return state_ == 2 || (bmw_before_ && (state_ == 1 || (state_ == 0 && now - state_since_ < kRestartMs)));
+    }
 
     /* The manoeuvre the card shows at now. */
     Maneuver shown(int64_t now) const
@@ -107,6 +125,8 @@ private:
     Maneuver box_, last_;   /* last_: the box's last manoeuvre */
     int64_t empty_since_ = -1;
     int state_ = -1, provider_ = -1;   /* -1 not known */
+    int64_t state_since_ = 0;
+    bool bmw_before_ = false;   /* bmw_route() as state_ came */
 };
 
 }  // namespace woc

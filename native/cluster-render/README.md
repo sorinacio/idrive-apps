@@ -627,6 +627,13 @@ the service requests focus to restore the saved widget for the new layout.
 There is no take-over and no guide hold, and `panel` does not exist (a layer
 on it is refused).
 
+`map` and `hud` are offered in the cluster's communication centres, where the
+head unit also shows its lists, skip and volume displays. The cluster shows
+the content offered last there and never goes back to an older one. The
+service follows what the head unit offers in them and, once the last of its
+displays has closed, makes its own offer again, so the map comes back. A
+target one of them took the place of is `parked` until then.
+
 | Target | Category | Content | Size | Where |
 |---|---|---|---|---|
 | `map` | `Ca_ComCenter_IC` 43100201 | 43204041 | 874x749, all shown | the middle of the cluster, between the gauges; the cluster draws its media placeholder over it |

@@ -221,8 +221,8 @@
  *   (the map) whose slot lists it is unmapped, kept fetched, and mapped
  *   again once its row is reported unmapped (reshow()): the KOMBI sets the
  *   node visible again with that map. One failed fetch makes one reshow at
- *   most. A guide hold following the map is released meanwhile and taken
- *   up again once the map is shown.
+ *   most. A guide hold following the map stays held meanwhile (reshowing):
+ *   released, the stock HMI's turn box would show until it was back.
  * - Alternate slot: a target with TargetSpec::alt_slot (the HUD with
  *   hud_slot = auto, holds.h) moves there for the rest of the process, at
  *   alt_width x alt_height and giving way to alt_yield_slots, once the slot
@@ -574,7 +574,8 @@ public:
     void want(int target, bool wanted, bool contend, bool guide_hold = true, bool yield = true, bool preload = false,
               bool remember = false);
     /* After the compositor's wants: each hold is wanted, contending, exactly
-     * while the target it follows is shown and its wanting layers let it
+     * while the target it follows is shown (or, once requested, being shown
+     * again: reshowing) and its wanting layers let it
      * hold (none has guide_hold false), one of take_over_contents is mapped
      * in its slot (shown or parked; while it is requested, also within
      * kNotMappedMs of the last pass that saw one: a take-over's unmap and
@@ -674,6 +675,15 @@ public:
     /* Its scene is kept fetched through a lock, or mapped again after one:
      * the scene shows its last flush. */
     bool kept(int target) const { return t_[target].kept || (t_[target].remap && !t_[target].from_load); }
+    /* A wanted target reshow() took out of its slot, until the display
+     * answers its map. Loaded for a preload layer, a target comes the same
+     * way, but never with its hold requested. */
+    bool reshowing(int target) const
+    {
+        const Target &t = t_[target];
+        return t.wanted && ((t.status.state == TargetState::Loaded && t.reshow) ||
+                            (t.status.state == TargetState::Acquiring && t.from_load));
+    }
     /* True when the target's scene is published, requested or warm. */
     bool published(int target) const { return t_[target].scene; }
     /* The rendering state and its evidence; empty: none. */

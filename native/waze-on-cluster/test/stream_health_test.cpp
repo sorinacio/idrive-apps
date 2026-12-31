@@ -22,7 +22,7 @@ int main()
 {
     StreamHealth h;
     ok("a whole stream has no reason", h.reason().empty() && h.detail().empty() &&
-                                           h.frame(10, 0, true).empty());
+                                           h.frame(10, 0, true, false).empty());
 
     const std::string l = h.loss(1000, kWall, "avb", 1235, 1240, 5, 0);
     ok("a loss is logged with the jump and the source",
@@ -30,13 +30,15 @@ int main()
     ok("decoding through it: no status reason, the detail says when",
        h.reason().empty() && !h.lost() && h.detail() == "lost part of the stream at 12:39:50; decoding through it");
     ok("a clean frame of the picture the loss cut short does not end it",
-       h.frame(1010, 0, false).empty() && !h.detail().empty());
+       h.frame(1010, 0, false, false).empty() && !h.detail().empty());
     ok("the first corrupted frame after the loss is logged with its flags",
-       h.frame(1050, 0x10, true) == "waze: the first frame after the loss is corrupted (decoder flags 0x10)");
-    ok("later ones are not", h.frame(1083, 0x10, true).empty() && h.frame(1116, 0x10, true).empty());
-    ok("the first clean frame begun after the loss ends it, logged",
-       h.frame(1150, 0, true) == "waze: the picture is clean again 150 ms after the loss at 12:39:50 (3 corrupted frames)" &&
-           h.detail().empty());
+       h.frame(1050, 0x10, true, false) == "waze: the first frame after the loss is corrupted (decoder flags 0x10)");
+    ok("later ones are not", h.frame(1083, 0x10, true, false).empty() && h.frame(1116, 0x10, true, false).empty());
+    ok("a frame not flagged, with no keyframe since the loss, does not end it: damaged",
+       h.frame(1140, 0, true, false).empty() && h.damaged() && !h.detail().empty());
+    ok("the first one with a keyframe since the loss ends it, logged",
+       h.frame(1150, 0, true, true) == "waze: the picture is clean again 150 ms after the loss at 12:39:50 (3 corrupted frames)" &&
+           h.detail().empty() && !h.damaged());
 
     const std::string q = h.loss(5000, kWall + 4000, "udp", 9, 12, 3, 3);
     ok("a loss the receive queue caused says so",

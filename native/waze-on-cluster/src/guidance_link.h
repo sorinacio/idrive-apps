@@ -124,9 +124,9 @@ public:
     /* Whether the navigation guides: 1, 0, -1 not known (guided_card.h).
      * Any thread. */
     int guiding() const { return guiding_.load(); }
-    /* Whether BMW's own route guides (GuidedCard::bmw_route); false while
-     * not known. Any thread. */
-    bool bmw_route() const { return bmw_route_.load(); }
+    /* Whether BMW's own route guides (GuidedCard::bmw_route), as of the last
+     * take(); false while not known. On the main loop. */
+    bool bmw_route() const { return bmw_route_; }
     /* The cluster's navigation view (cluster_nav_view.h), -1 not known.
      * Any thread. */
     int nav_view() const { return nav_view_.load(); }
@@ -181,9 +181,10 @@ private:
     bool first_logged_ = false;
     std::atomic<int> provider_{-1};
     std::atomic<int> guiding_{-1};
-    std::atomic<bool> bmw_route_{false};
     std::atomic<int> nav_view_{-1};
     bool nav_view_logged_ = false;   /* on_nav_view's own */
+
+    bool bmw_route_ = false;   /* on the main loop only */
 
     /* the hooks: on the main loop only */
     std::string hook_path_;
